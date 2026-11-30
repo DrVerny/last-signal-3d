@@ -148,15 +148,23 @@ export async function connectWallet(onConnect) {
   }
   try {
     const accounts = await window.ethereum.request({ method: "eth_requestAccounts" });
+    if (!accounts || !accounts.length) { setZamaStatus("No account returned by your wallet - unlock it and try again."); return null; }
     if (!(await ensureChain())) return null;
     const provider = new window.ethers.BrowserProvider(window.ethereum);
     const signer = await provider.getSigner();
     const contract = new window.ethers.Contract(CFG.CONTRACT_ADDRESS, ABI, signer);
-    zama = { provider, signer, contract, account: accounts[0], instance: null };
+    // The Relayer SDK only accepts an EIP-55 checksummed address: its
+    // createEncryptedInput rejects a lowercase one with "User address
+    // is not a valid address". Normalise once here so the SDK, the
+    // contract calls and the sign-in key all use the same form.
+    let account = accounts[0];
+    try { account = window.ethers.getAddress(accounts[0]); } catch (e) { /* keep the raw value; the SDK will say why */ }
+    zama = { provider, signer, contract, account, instance: null };
     // Signed in earlier this session with the same wallet? The sign-in
     // survives the page reload between acts, so no new signature is
-    // needed for the same address.
-    try { walletSignedIn = sessionStorage.getItem(SIGN_IN_KEY) === accounts[0]; } catch (e) { walletSignedIn = false; }
+    // needed for the same address. Compare without case so a stored
+    // lowercase address still matches the checksummed one.
+    try { const prev = sessionStorage.getItem(SIGN_IN_KEY); walletSignedIn = !!prev && prev.toLowerCase() === account.toLowerCase(); } catch (e) { walletSignedIn = false; }
     setModeBadge();
     setZamaStatus("Wallet connected. Your sealed choices will also be encrypted on Sepolia.");
     if (onConnect) { try { await onConnect(); } catch (e) { /* the game decides what a failed refresh means */ } }
@@ -164,7 +172,7 @@ export async function connectWallet(onConnect) {
     // fixed never reached the contract. Seal it now, in the
     // background, so the end-card reveal has both choices on-chain.
     catchUpPrioritySeal();
-    return accounts[0];
+    return account;
   } catch (e) {
     setZamaStatus("Wallet connection failed: " + friendlyError(e));
     return null;
@@ -272,7 +280,7 @@ async function sealChoice(kind, value, notify) {
   try {
     const instance = await getRelayerInstance();
     say("Encrypting your " + (kind === "priority" ? "priority-power" : "final") + " choice (" + label + ") in your browser…");
-    const input = instance.createEncryptedInput(CFG.CONTRACT_ADDRESS, zama.account);
+    const input = instance.createEncryptedInput(CFG.CONTRACT_ADDRESS, window.ethers.getAddress(zama.account));
     input.add8(value);
     const { handles, inputProof } = await input.encrypt();
     say("Choice encrypted - sending to the contract. Confirm in your wallet…");
