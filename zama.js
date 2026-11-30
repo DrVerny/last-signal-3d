@@ -160,11 +160,41 @@ export async function connectWallet(onConnect) {
     setModeBadge();
     setZamaStatus("Wallet connected. Your sealed choices will also be encrypted on Sepolia.");
     if (onConnect) { try { await onConnect(); } catch (e) { /* the game decides what a failed refresh means */ } }
+    // Catch-up: an Act I pick made before the Relayer wasm path was
+    // fixed never reached the contract. Seal it now, in the
+    // background, so the end-card reveal has both choices on-chain.
+    catchUpPrioritySeal();
     return accounts[0];
   } catch (e) {
     setZamaStatus("Wallet connection failed: " + friendlyError(e));
     return null;
   }
+}
+
+// Catch-up seal for an Act I pick made before the Relayer wasm path
+// was fixed (the seal then failed with a wasm 404). Reads the Act I
+// save, and only seals when the contract says the priority choice is
+// still missing, so it can never double-seal. Never throws: failures
+// are reported through the status line and the game carries on.
+async function catchUpPrioritySeal() {
+  let label = null;
+  try {
+    const a1 = JSON.parse(localStorage.getItem("lastSignalAct1") || "null");
+    label = a1 && a1.sealedChoice;
+  } catch (e) { /* private mode */ }
+  if (!label || !Object.prototype.hasOwnProperty.call(PRIORITY_VALUES, label)) return;
+  if (sealedOnChain.priority) return;
+  try {
+    const st = await readOnChainState();
+    if (!st.connected || st.prioritySealed) return;
+    const r = await sealPriorityChoice(PRIORITY_VALUES[label], setZamaStatus);
+    if (r && !r.error) {
+      try {
+        const a1 = JSON.parse(localStorage.getItem("lastSignalAct1") || "null");
+        if (a1) { a1.prioritySealedOnChain = true; localStorage.setItem("lastSignalAct1", JSON.stringify(a1)); }
+      } catch (e) { /* private mode */ }
+    }
+  } catch (e) { /* the seal reports its own failure */ }
 }
 
 // Connect the wallet if needed, then sign the sign-in message. Returns
@@ -203,7 +233,15 @@ async function getRelayerInstance() {
   } catch (e) {
     throw new Error("Relayer SDK failed to load - vendor/relayer-sdk-js.js (and its .wasm files) must be served with the page. " + (e.message || e));
   }
-  await sdk.initSDK();
+  // The SDK defaults to fetching its wasm from the SITE ROOT
+  // (/tfhe_bg.wasm, /kms_lib_bg.wasm), which 404s on a GitHub Pages
+  // project site, where the game lives under /last-signal-3d/. Pass
+  // the wasm files explicitly, resolved next to this module, so they
+  // load from vendor/ wherever the page is served.
+  await sdk.initSDK({
+    tfheParams: new URL("./vendor/tfhe_bg.wasm", import.meta.url),
+    kmsParams: new URL("./vendor/kms_lib_bg.wasm", import.meta.url),
+  });
   zama.instance = await sdk.createInstance({
     ...sdk.SepoliaConfig,
     network: window.ethereum,
