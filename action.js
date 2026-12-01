@@ -194,11 +194,19 @@ export function showBriefing(opts, onStart) {
     el.querySelector('#briefStakes').textContent = opts.stakes || '';
     briefingStart = onStart || null;
     el.style.display = 'flex';
+    // The briefing overlay sits at z-index 30 over the HUD at z-index 5,
+    // so Connect wallet was visible but unclickable until Start mission.
+    // Raise the HUD above the overlay while a briefing is up, so the
+    // wallet can be connected first; hideBriefing restores it.
+    try { const hud = document.getElementById('hud'); if (hud) hud.style.zIndex = '31'; } catch (e) { /* HUD raise is best effort */ }
   } catch (e) { if (onStart) onStart(); }
 }
 
 export function hideBriefing() {
-  try { if (briefingEl) briefingEl.style.display = 'none'; } catch (e) { /* ignore */ }
+  try {
+    if (briefingEl) briefingEl.style.display = 'none';
+    const hud = document.getElementById('hud'); if (hud) hud.style.zIndex = '';
+  } catch (e) { /* ignore */ }
 }
 
 // ---------------------------------------------------------------------------
