@@ -146,8 +146,20 @@ export async function connectWallet(onConnect) {
     setZamaStatus("Sepolia is not wired up yet: deploy the contract first, then paste its address into zama-config.js (see README).");
     return null;
   }
+  // The click must show up at once: until now the status line only
+  // changed after MetaMask answered, so when the popup never arrived
+  // the line stayed blank and the click looked dead. Write first,
+  // then wait for the wallet, and say so again if it stays silent.
+  let walletWaitTimer = null;
   try {
+    setZamaStatus("Connecting to your wallet - approve the popup in MetaMask. If no popup appears, click the MetaMask fox icon in this Chrome window.");
+    try {
+      walletWaitTimer = setTimeout(() => {
+        if (!isConnected()) setZamaStatus("Still waiting for your wallet - no popup yet. Close any other tabs with the game open, make sure MetaMask is unlocked in this Chrome window, then click Connect wallet once more.");
+      }, 15000);
+    } catch (e) { /* the reminder timer is best effort */ }
     const accounts = await window.ethereum.request({ method: "eth_requestAccounts" });
+    if (walletWaitTimer) { try { clearTimeout(walletWaitTimer); } catch (e) { /* ignore */ } }
     if (!accounts || !accounts.length) { setZamaStatus("No account returned by your wallet - unlock it and try again."); return null; }
     if (!(await ensureChain())) return null;
     const provider = new window.ethers.BrowserProvider(window.ethereum);
@@ -174,6 +186,7 @@ export async function connectWallet(onConnect) {
     catchUpPrioritySeal();
     return account;
   } catch (e) {
+    if (walletWaitTimer) { try { clearTimeout(walletWaitTimer); } catch (err) { /* ignore */ } }
     setZamaStatus("Wallet connection failed: " + friendlyError(e));
     return null;
   }
