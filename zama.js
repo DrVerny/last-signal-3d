@@ -228,7 +228,7 @@ export async function signInWithWallet(onConnect) {
     const account = await connectWallet(onConnect);
     if (!account) return false;
   }
-  if (isWalletSignedIn()) { setModeBadge(); return true; }
+  if (isWalletSignedIn()) { setModeBadge(); setZamaStatus("Already signed in as " + shortAddr(zama.account) + " - the store is unlocked."); return true; }
   if (!zama || !zama.signer) return false;
   try {
     setZamaStatus("Sign in with your wallet - sign the message to unlock the store. No money moves; the wallet is only your sign-in.");
@@ -413,7 +413,18 @@ export function initZamaUI(options) {
   if (btn) {
     // One flow: connect the wallet, then sign in. The sign-in is what
     // unlocks spending ZAMA in the store.
-    btn.onclick = () => { signInWithWallet(options && options.onConnect); };
+    // The click must answer at once in the status line, before any
+    // wallet call runs: if anything downstream fails quietly, the
+    // user still sees the click landed, and any error is reported
+    // here instead of leaving the line blank.
+    btn.onclick = async () => {
+      setZamaStatus("Connecting to your wallet - approve the popup in MetaMask. If no popup appears, click the MetaMask fox icon in this Chrome window.");
+      try {
+        await signInWithWallet(options && options.onConnect);
+      } catch (e) {
+        setZamaStatus("Connect failed: " + friendlyError(e));
+      }
+    };
   }
   if (window.ethereum && !zamaListenersAttached) {
     zamaListenersAttached = true;
