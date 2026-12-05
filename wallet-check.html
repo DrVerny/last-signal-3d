@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wallet Check</title>
+<style>
+  body { font-family: Arial, sans-serif; background: #0b1118; color: #f2e9d8; padding: 24px; max-width: 640px; margin: 0 auto; }
+  h1 { color: #ffd166; font-size: 26px; }
+  .line { font-size: 22px; margin: 14px 0; }
+  .big { font-size: 30px; font-weight: bold; }
+  .yes { color: #7ee081; } .no { color: #ff7b7b; }
+  button { background: #ffd166; color: #111; border: 0; border-radius: 10px; padding: 16px 26px; font-size: 20px; cursor: pointer; margin-top: 18px; width: 100%; }
+  #result { font-size: 20px; margin-top: 18px; word-break: break-all; }
+  p { font-size: 17px; line-height: 1.5; }
+</style>
+</head>
+<body>
+<h1>Wallet Check</h1>
+<p>Open this page in the SAME Chrome where the game Connect button does nothing.</p>
+<div class="line">Wallet found on this page: <span id="found" class="big">checking...</span></div>
+<div class="line">Wallet name: <span id="name" class="big">checking...</span></div>
+<div class="line">Accounts already connected: <span id="accts">checking...</span></div>
+<button id="testBtn">Test Connect Wallet</button>
+<div id="result"></div>
+<script>
+  function detect() {
+    var eth = window.ethereum;
+    var found = document.getElementById('found');
+    var name = document.getElementById('name');
+    var accts = document.getElementById('accts');
+    if (!eth) {
+      found.textContent = 'NO'; found.className = 'big no';
+      name.textContent = 'none';
+      accts.textContent = 'none';
+      return;
+    }
+    found.textContent = 'YES'; found.className = 'big yes';
+    var names = [];
+    if (eth.isMetaMask) names.push('MetaMask');
+    if (eth.isRabby) names.push('Rabby');
+    if (eth.isCoinbaseWallet) names.push('Coinbase Wallet');
+    if (eth.isBraveWallet) names.push('Brave Wallet');
+    if (eth.isPhantom) names.push('Phantom');
+    name.textContent = names.length ? names.join(' + ') : 'Unknown wallet (not MetaMask, not Rabby)';
+    eth.request({ method: 'eth_accounts' }).then(function(a) {
+      accts.textContent = a && a.length ? a.join(', ') : 'none';
+    }).catch(function() { accts.textContent = 'could not read'; });
+  }
+  window.addEventListener('load', function() { setTimeout(detect, 500); });
+  setTimeout(detect, 1500);
+  document.getElementById('testBtn').addEventListener('click', function() {
+    var r = document.getElementById('result');
+    var eth = window.ethereum;
+    if (!eth) { r.textContent = 'No wallet on this page, so there is nothing to connect.'; return; }
+    r.textContent = 'Waiting for the wallet popup... (if no popup appears in 10 seconds, the wallet is not answering)';
+    eth.request({ method: 'eth_requestAccounts' }).then(function(a) {
+      r.textContent = 'Connected! Account: ' + (a && a[0] ? a[0] : '(none returned)');
+    }).catch(function(e) {
+      r.textContent = 'Error: ' + (e && e.message ? e.message : e);
+    });
+  });
+</script>
+</body>
+</html>
