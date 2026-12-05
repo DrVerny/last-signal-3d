@@ -12,6 +12,7 @@ import './core.js';
 import { initEconomy, isStoreOpen, updateWalletHUD, updateFuelHUD } from './economy.js';
 import { enterPlace } from './home.js';
 import { initPlayer } from './player.js';
+import { initZamaUI } from './zama.js';
 
 const ACTS = {
   1: { file: './game.js', name: 'Act I: The 4 Train', help: 'Drag to look around • Click glowing objects to inspect • WASD to move • R / Reset view • F / Flashlight • B / Store • H / Home • Start: talk through the opening scene' },
@@ -270,6 +271,7 @@ export function startPrologue() {
 
 window.__lsActManager = { goToAct, setEndCardButtons, enterHome, leaveHome, startPrologue };
 window.__lsGoToAct = goToAct;
+
 // ?fresh in the URL starts over from the beginning: it clears the
 // prologue flag and all act saves and money, then boots the prologue
 // (phone ringing in the room). Share the plain link for a normal load;
@@ -304,6 +306,13 @@ try { wireLifeButtons(); } catch (e) { /* buttons are optional */ }
 // Player presence: third-person avatar, alphabet touch controller,
 // Restart and Camera buttons. No wallet needed - demo mode.
 try { initPlayer(); } catch (e) { /* player UI is optional */ }
+// Wallet button: wire it here at boot, not only in the act modules.
+// A fresh player boots into the prologue (Mansion, phone ringing)
+// without any act module loaded, so until now the Connect button had
+// no handler at all there and the click did nothing. The per-act
+// initZamaUI calls still run later and take over; the ethereum
+// listeners inside are attached only once.
+try { initZamaUI(); } catch (e) { /* wallet UI is optional */ }
 // A fresh player (no prologue done, no act save) starts in his room
 // with the phone ringing. Anyone who has boarded the train, or who has
 // an act save, loads straight into the act they reached.
