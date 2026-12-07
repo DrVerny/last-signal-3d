@@ -3,6 +3,7 @@
 **Tagline:** “Repair is a moral act.”
 **Author:** Moshood Sodiq Olasunkanmi (DrVerny / @verrnny)
 **Proposed GitHub repo:** `last-signal-3d`
+**Disclaimer:** This project is not audited, endorsed or operated by Zama. Use at your own risk.
 
 A playable 3D browser game of the narrative thriller **THE LAST SIGNAL** - all three acts (Act I 'The 4 Train', Act II 'City of Wires', Act III 'The Human Signal') play as one game in the browser. A New York City infrastructure drama from a DeepSeek game script (shared chat, 2026-11-10). Short original dialogue in the same spirit; no long dialogue copied verbatim.
 
