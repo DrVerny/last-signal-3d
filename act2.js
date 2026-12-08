@@ -3202,12 +3202,16 @@ function buildCityEnvironment() {
     const dash = new THREE.Mesh(new THREE.PlaneGeometry(2, 0.18), new THREE.MeshBasicMaterial({ color: 0xd8b13a }));
     dash.rotation.x = -Math.PI / 2; dash.position.set(x, 0.05, -10); mission2.add(dash);
   }
-  // Parked cars along both curbs (in the parking lane, outside the bike lanes).
+  // Parked cars parallel to the curb, facing with their side's traffic
+  // (near row faces east, far row faces west), at z -7.3 and -12.7:
+  // clear of both driving lanes (east lane ends at z -8.075, west at
+  // z -11.925) and clear of the sidewalks, so no parked car sits in
+  // the road and the flowing traffic never drives through one.
   const parkCols = [0xc0392b, 0x2e6fb0, 0xd8d8d8, 0x3a3a3a, 0xc07a1a, 0x5a7a3a, 0x7a2e5a];
-  for (const [px, pz, faceEast] of [[-35, -7.0, true], [-25, -7.0, true], [15, -7.0, false], [30, -7.0, true], [-30, -13.0, false], [-10, -13.0, true], [20, -13.0, false], [35, -13.0, true]]) {
+  for (const [px, pz, faceEast] of [[-35, -7.3, true], [-25, -7.3, true], [15, -7.3, false], [30, -7.3, true], [-30, -12.7, false], [-10, -12.7, true], [20, -12.7, false], [35, -12.7, true]]) {
     const pc = makeStreetCar(parkCols[Math.floor(Math.random() * parkCols.length)]);
     pc.position.set(px, 0, pz);
-    if (!faceEast) pc.rotation.y = Math.PI;
+    pc.rotation.y = faceEast ? Math.PI / 2 : -Math.PI / 2;
     mission2.add(pc);
   }
   // Trees lining the far sidewalk.
@@ -3454,13 +3458,20 @@ const MISSION_TIME = { 1: 'day', 2: 'dusk', 3: 'night' };
 let travelActive = false, travelT = 0, travelDur = 60, travelOnArrive = null, travelGroup = null, travelCars = [], travelPedestrians = [];
 let travelStartWall = 0; // wall-clock start of the drive (see updateTravelDrive)
 let travelWatchdog = null; // interval that ends the drive on schedule even if rAF is paused
-// Driving the car yourself: gas (W or D, or the on-screen GAS pedal),
-// brake (S, or the BRAKE pedal), and a camera view switch (C, or the
-// View button) between the chase view and the in-car view. The car
-// creeps at 3 m/s on its own so the drive always finishes; gas takes it
-// to 12 m/s. The drive is time-based (travelDur), so a slow drive still
-// arrives, and the Skip button arrives at once.
+// Driving the car yourself: gas (W, or the on-screen GAS pedal),
+// brake and reverse (S, or the BRAKE pedal: S brakes to a stop, then
+// backs the car up), steering (A/D moves the car left/right across the
+// road), and a camera view switch (C, or the View button) between the
+// chase view and the in-car view. The car creeps at 3 m/s on its own so
+// the drive always finishes; gas takes it to 12 m/s, reverse to 4 m/s.
+// The drive is time-based (travelDur), so a slow drive still arrives,
+// and the Skip button arrives at once. The car drives in its own lane:
+// the right lane (x +2.2) for the player's direction of travel, the
+// left lane (x -2.2) for oncoming traffic, never the middle of the road.
 let driveSpeed = 0, driveView = 'chase';
+const DRIVE_LANE_X = 2.2; // right lane, the player's direction of travel
+const DRIVE_REVERSE_MAX = 4, DRIVE_STEER_SPEED = 2.5, DRIVE_STEER_MAX = 3.0;
+let driveCarX = DRIVE_LANE_X; // the car's lateral position on the road
 const driveKeys = {};
 let drivePedalGas = false, drivePedalBrake = false;
 let driveControlsEl = null, driveKeyHandler = null, driveKeyUpHandler = null;
@@ -3992,14 +4003,18 @@ function buildTravelScene() {
     const stripe = new THREE.Mesh(new THREE.PlaneGeometry(0.55, 8.4), new THREE.MeshBasicMaterial({ color: 0xf2f2f2 }));
     stripe.rotation.x = -Math.PI / 2; stripe.position.set(-2.9 + i * 1.15, 0.05, -100); cityPaint.add(stripe);
   }
-  // Parked cars along both curbs, trees lining the sidewalks.
+  // Parked cars along both curbs, trees lining the sidewalks. Parked
+  // parallel to the curb, facing with their side's traffic (right side
+  // faces -z, left side faces +z), at x +-4.1: clear of both driving
+  // lanes (the right lane ends at x 3.1) and clear of the lamps at
+  // x +-5.2, so the lanes stay open and nothing sits in the road.
   const parkCols = [0xc0392b, 0x2e6fb0, 0xd8d8d8, 0x3a3a3a, 0xc07a1a, 0x5a7a3a];
   for (let z = -24; z >= -700; z -= 28) {
     for (const side of [-1, 1]) {
       if (Math.random() < 0.4) continue;
       const pc = makeStreetCar(parkCols[Math.floor(Math.random() * parkCols.length)]);
-      pc.position.set(side * 3.9, 0, z);
-      pc.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
+      pc.position.set(side * 4.1, 0, z);
+      pc.rotation.y = side > 0 ? Math.PI : 0;
       travelGroup.add(pc);
     }
   }
@@ -4210,7 +4225,10 @@ function buildTravelScene() {
   }
   // Traffic: cars coming the other way and cars ahead in our lane.
   // Realistic cars (see player.js buildCar), not boxes. Spread along
-  // the whole 720 m road, so the long drive never empties.
+  // the whole 720 m road, so the long drive never empties. Oncoming cars
+  // drive +z in the left lane (x -2.2); cars ahead drive -z in our right
+  // lane (x +2.2), so the player overtakes them instead of meeting them
+  // head-on.
   const carCols = [0xc0392b, 0x2e6fb0, 0xd8d8d8, 0xc07a1a];
   for (let i = 0; i < 8; i++) {
     const oncoming = i % 2 === 0;
@@ -4218,7 +4236,7 @@ function buildTravelScene() {
     car.position.set(oncoming ? -2.2 : 2.2, 0, -20 - i * 80 - Math.random() * 20);
     if (!oncoming) car.rotation.y = Math.PI;
     travelGroup.add(car);
-    travelCars.push({ group: car, speed: oncoming ? 14 : 4 });
+    travelCars.push({ group: car, speed: oncoming ? 14 : -4 });
   }
   // Zama HQ tower on the long drive (east side, z = -450): a tall dark
   // tower with a gold ZAMA sign, so the drive passes the Zama place on
@@ -4911,7 +4929,8 @@ function startTravelDrive(toKey, onArrive) {
     // The rental drive uses the plain rental sedan, not his own car.
     driveCar = travelRental ? buildRentalCar() : buildPlayerCar();
     driveCar.rotation.y = Math.PI;
-    driveCar.position.set(0, 0, 4);
+    driveCar.position.set(DRIVE_LANE_X, 0, 4);
+    driveCarX = DRIVE_LANE_X;
     travelGroup.add(driveCar);
     const driver = getAvatar();
     try { if (driver.parent) driver.parent.remove(driver); } catch (e) { /* ignore */ }
@@ -4930,16 +4949,16 @@ function startTravelDrive(toKey, onArrive) {
     driver.scale.set(0.62, 0.62, 0.62);
     driveCar.add(driver);
   } catch (e) { driveCar = null; }
-  camera.position.set(0, 1.7, 4);
+  camera.position.set(DRIVE_LANE_X, 1.7, 4);
   state.yaw = 0; state.pitch = 0;
   showDriveHood();
   // The hood shows the equipped car name; the rental drive says so.
   if (travelRental) { const hl = driveHoodEl && driveHoodEl.querySelector('.hood-label'); if (hl) hl.textContent = 'Rental car'; }
   updateDriveBanner();
   // Drive controls: no more "any key skips" - the drive is driven now.
-  // W or D is gas, S is brake, C switches the camera view, Escape (or
-  // the Skip button) arrives at once. The on-screen GAS and BRAKE pedals
-  // do the same on touch.
+  // W is gas, S is brake then reverse, A/D steer left/right, C switches
+  // the camera view, Escape (or the Skip button) arrives at once. The
+  // on-screen GAS and BRAKE pedals do the same on touch.
   driveSpeed = DRIVE_CREEP_SPEED; driveView = 'chase';
   driveKeys.w = driveKeys.a = driveKeys.s = driveKeys.d = false;
   // Pedals too: a pedal press whose release was lost (pointer capture
@@ -4968,8 +4987,8 @@ function updateDriveBanner() {
   const left = Math.max(0, Math.round(travelMiles * (1 - travelT / travelDur)));
   if (left === travelLastMilesShown) return;
   travelLastMilesShown = left;
-  if (travelRental) showActionBanner('Driving the rental car to the water facility - ' + left + ' miles to go. Hold W or D to drive, S to brake, C to switch view, Esc or Skip to arrive.');
-  else showActionBanner('Driving your ' + car.name + ' to ' + to.name + ' - ' + left + ' miles to go. Hold W or D to drive, S to brake, C to switch view, Esc or Skip to arrive.');
+  if (travelRental) showActionBanner('Driving the rental car to the water facility - ' + left + ' miles to go. Hold W to drive, S to brake or reverse, A/D to steer, C to switch view, Esc or Skip to arrive.');
+  else showActionBanner('Driving your ' + car.name + ' to ' + to.name + ' - ' + left + ' miles to go. Hold W to drive, S to brake or reverse, A/D to steer, C to switch view, Esc or Skip to arrive.');
 }
 function endTravelDrive() {
   if (!travelActive) return;
@@ -5042,20 +5061,34 @@ function updateTravelDrive(dt, t) {
     const delta = covered - travelFuelCounted;
     if (delta > 0) { consumeFuelMiles(delta); travelFuelCounted = covered; }
   }
-  // The player drives: gas (W or D, or the GAS pedal) speeds the car up
-  // toward 12 m/s, brake (S, or the BRAKE pedal) slows it to a stop, and
-  // letting go settles back to a 3 m/s creep, so the drive always
+  // The player drives: gas (W, or the GAS pedal) speeds the car up
+  // toward 12 m/s; brake (S, or the BRAKE pedal) slows it to a stop,
+  // and holding S past the stop backs the car up to 4 m/s in reverse,
+  // so he can back up and turn around. A/D steer the car left/right
+  // across the road (D is always screen-right, in both camera views).
+  // Letting go settles back to a 3 m/s creep, so the drive always
   // finishes. The road is 720 m long and the longest drive is 60 s, so
   // at full speed the car reaches the end just as the drive ends.
-  const gas = driveKeys['w'] || driveKeys['d'] || drivePedalGas;
+  const gas = driveKeys['w'] || drivePedalGas;
   const brake = driveKeys['s'] || drivePedalBrake;
+  const steer = (driveKeys['d'] ? 1 : 0) - (driveKeys['a'] ? 1 : 0);
   if (gas) driveSpeed = Math.min(DRIVE_MAX_SPEED, driveSpeed + 6 * dt);
-  else if (brake) driveSpeed = Math.max(0, driveSpeed - 10 * dt);
+  else if (brake) {
+    if (driveSpeed > 0) driveSpeed = Math.max(0, driveSpeed - 10 * dt);
+    else driveSpeed = Math.max(-DRIVE_REVERSE_MAX, driveSpeed - 6 * dt);
+  }
   else if (driveSpeed > DRIVE_CREEP_SPEED) driveSpeed = Math.max(DRIVE_CREEP_SPEED, driveSpeed - 4 * dt);
   else if (driveSpeed < DRIVE_CREEP_SPEED) driveSpeed = Math.min(DRIVE_CREEP_SPEED, driveSpeed + 4 * dt);
+  // Steering: slide the car across the road, clamped to the driving
+  // area so it stays on the asphalt. The car keeps its lane (x +2.2)
+  // when nobody steers.
+  driveCarX = Math.max(-DRIVE_STEER_MAX, Math.min(DRIVE_STEER_MAX, driveCarX + steer * DRIVE_STEER_SPEED * dt));
   const zoomDist = getZoom();
   if (driveCar) {
-    driveCar.position.z = Math.max(-DRIVE_ROAD_LEN + 10, driveCar.position.z - driveSpeed * dt);
+    driveCar.position.z = Math.min(10, Math.max(-DRIVE_ROAD_LEN + 10, driveCar.position.z - driveSpeed * dt));
+    driveCar.position.x = driveCarX;
+    // Nose tips toward the steering direction, so the steer reads.
+    driveCar.rotation.y = Math.PI - steer * 0.12;
     if (driveView === 'incar' && driveCar.userData.headPos) {
       // In-car view: from the driver's seat, over the steering wheel,
       // looking down the road through the windscreen.
@@ -5064,13 +5097,14 @@ function updateTravelDrive(dt, t) {
       camera.lookAt(head.x, 1.0, head.z - 20);
     } else {
       // Chase view: behind and above the car, so the player sees himself
-      // driving. The camera sits at the fixed 4 m distance.
-      camera.position.set(0, 1.7 + zoomDist * 0.35 + Math.sin(t * 6) * 0.02, driveCar.position.z + zoomDist + 1.5);
-      camera.lookAt(0, 1.0, driveCar.position.z - 8);
+      // driving. The camera sits at the fixed 4 m distance and follows
+      // the car's lane and steering, so the car never slides out of view.
+      camera.position.set(driveCarX, 1.7 + zoomDist * 0.35 + Math.sin(t * 6) * 0.02, driveCar.position.z + zoomDist + 1.5);
+      camera.lookAt(driveCarX, 1.0, driveCar.position.z - 8);
     }
   } else {
     camera.position.z -= driveSpeed * dt;
-    camera.position.x = 0;
+    camera.position.x = driveCarX;
     camera.position.y = 1.7 + Math.sin(t * 6) * 0.02;
     camera.rotation.order = 'YXZ';
     camera.rotation.y = 0; camera.rotation.x = 0; camera.rotation.z = 0;
@@ -5165,9 +5199,11 @@ function buildTrekStreet() {
       }
     }
   }
-  // Parked cars along both curbs, and trees on the sidewalks. Each
-  // parked car is solid: rotated +-PI/2, the sedan (len 4.4, wid 1.85)
-  // spans x +-2.2 around +-3.9 and z +-0.925 around its slot, shrunk
+  // Parked cars along both curbs, and trees on the sidewalks. Parked
+  // parallel to the curb, facing with their side's traffic, at x +-4.1:
+  // clear of both driving lanes and beside the buildings, so the lanes
+  // stay open. Each parked car is solid: the sedan (len 4.4, wid 1.85)
+  // spans z +-2.2 around its slot and x +-0.925 around +-4.1, shrunk
   // 0.1 a side so a shoulder can brush the paint. Even with a car on
   // both curbs the middle of the road stays open.
   const parkCols = [0xc0392b, 0x2e6fb0, 0xd8d8d8, 0x3a3a3a, 0xc07a1a, 0x5a7a3a];
@@ -5175,10 +5211,10 @@ function buildTrekStreet() {
     for (const side of [-1, 1]) {
       if (Math.random() < 0.35) continue;
       const pc = makeStreetCar(parkCols[Math.floor(Math.random() * parkCols.length)]);
-      pc.position.set(side * 3.9, 0, z);
-      pc.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
+      pc.position.set(side * 4.1, 0, z);
+      pc.rotation.y = side > 0 ? Math.PI : 0;
       trekGroup.add(pc);
-      addBoxCollider(trekColliders, side * 3.9 - 2.1, z - 0.825, side * 3.9 + 2.1, z + 0.825);
+      addBoxCollider(trekColliders, side * 4.1 - 0.825, z - 2.1, side * 4.1 + 0.825, z + 2.1);
     }
     if (Math.random() < 0.7) {
       const tree = makeStreetTree();
@@ -5196,9 +5232,9 @@ function buildTrekStreet() {
   // bumper in the east lane, horns sounding, blocking the road. The
   // jam is solid as one long block (unrotated sedans at x -2: x span
   // -2.925..-1.075, z span +-2.2 each, shrunk 0.1 a side). Worst case,
-  // a left-curb parked car beside the jam still leaves the free gap
-  // x -1.175..1.8 (2.975 m, 2.275 m after the player's radius), so
-  // the player can always slip past on the west side.
+  // a right-curb parked car beside the jam still leaves the free gap
+  // x -1.175..3.275 (4.45 m, 3.75 m after the player's radius), so
+  // the player can always slip past beside the jam.
   for (let i = 0; i < 5; i++) {
     const jc = makeStreetCar(parkCols[i % parkCols.length]);
     jc.position.set(-2, 0, -8 - i * 2.7);
