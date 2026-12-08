@@ -741,8 +741,11 @@ function boardTrain() {
 const PL_DRIVE_MILES = 30;
 const PL_DRIVE_ROAD_LEN = 330;
 const PL_DRIVE_MAX_SPEED = 12, PL_DRIVE_CREEP_SPEED = 3;
+const PL_DRIVE_LANE_X = 2.2; // right lane, the player's direction of travel
+const PL_DRIVE_REVERSE_MAX = 4, PL_DRIVE_STEER_SPEED = 2.5, PL_DRIVE_STEER_MAX = 3.0;
 let plDriveActive = false, plDriveT = 0, plDriveDur = 21, plDriveSpeed = 0, plDriveView = 'chase';
 let plDriveCar = null;
+let plDriveCarX = PL_DRIVE_LANE_X; // the car's lateral position on the road
 let plDriveKeys = {};
 let plDrivePedalGas = false, plDrivePedalBrake = false;
 let plDriveControlsEl = null, plDriveBannerEl = null;
@@ -843,11 +846,13 @@ function buildPrologueDriveScene() {
   }
   // The player's own car, with the driver seated inside. The car faces
   // -z (the driving direction), so it is rotated PI from the builder's
-  // +z front.
+  // +z front. It starts in its own lane, the right lane (x +2.2), never
+  // the middle of the road.
   try {
     plDriveCar = buildPlayerCar();
     plDriveCar.rotation.y = Math.PI;
-    plDriveCar.position.set(0, 0, 4);
+    plDriveCar.position.set(PL_DRIVE_LANE_X, 0, 4);
+    plDriveCarX = PL_DRIVE_LANE_X;
     homeScene.add(plDriveCar);
     const driver = getAvatar();
     try { if (driver.parent) driver.parent.remove(driver); } catch (e) { /* ignore */ }
@@ -918,7 +923,7 @@ function updatePlDriveBanner() {
   if (left === plDriveLastMilesShown) return;
   plDriveLastMilesShown = left;
   const carName = (plDriveCar && plDriveCar.userData && plDriveCar.userData.carName) || 'City Sedan';
-  showPlDriveBanner('Driving your ' + carName + ' to Train Terminal - ' + left + ' miles to go. Hold W or D to drive, S to brake, C to switch view, Esc or Skip to arrive.');
+  showPlDriveBanner('Driving your ' + carName + ' to Train Terminal - ' + left + ' miles to go. Hold W to drive, S to brake or reverse, A/D to steer, C to switch view, Esc or Skip to arrive.');
 }
 // Switch the driving camera between the chase view (third-person, see
 // yourself driving) and the in-car view (from the driver's seat).
@@ -947,7 +952,7 @@ function startPrologueDrive() {
   // Drive keys are caught in the capture phase and stopped, so a C
   // press switches the drive view without also flipping the room
   // camera to first-person, and Escape arrives without reaching the
-  // acts. W or D is gas, S is brake.
+  // acts. W is gas, S is brake then reverse, A/D steer left/right.
   plDriveKeyHandler = (e) => {
     if (!plDriveActive) return;
     const k = (e.key || '').toLowerCase();
@@ -1009,14 +1014,25 @@ function endPrologueDrive() {
 function updatePrologueDrive(dt, t) {
   if (!plDriveActive) return;
   plDriveT += dt;
-  const gas = plDriveKeys['w'] || plDriveKeys['d'] || plDrivePedalGas;
+  const gas = plDriveKeys['w'] || plDrivePedalGas;
   const brake = plDriveKeys['s'] || plDrivePedalBrake;
+  const steer = (plDriveKeys['d'] ? 1 : 0) - (plDriveKeys['a'] ? 1 : 0);
   if (gas) plDriveSpeed = Math.min(PL_DRIVE_MAX_SPEED, plDriveSpeed + 6 * dt);
-  else if (brake) plDriveSpeed = Math.max(0, plDriveSpeed - 10 * dt);
+  else if (brake) {
+    if (plDriveSpeed > 0) plDriveSpeed = Math.max(0, plDriveSpeed - 10 * dt);
+    else plDriveSpeed = Math.max(-PL_DRIVE_REVERSE_MAX, plDriveSpeed - 6 * dt);
+  }
   else if (plDriveSpeed > PL_DRIVE_CREEP_SPEED) plDriveSpeed = Math.max(PL_DRIVE_CREEP_SPEED, plDriveSpeed - 4 * dt);
   else if (plDriveSpeed < PL_DRIVE_CREEP_SPEED) plDriveSpeed = Math.min(PL_DRIVE_CREEP_SPEED, plDriveSpeed + 4 * dt);
+  // Steering: slide the car across the road, clamped to the driving
+  // area so it stays on the asphalt. The car keeps its lane (x +2.2)
+  // when nobody steers.
+  plDriveCarX = Math.max(-PL_DRIVE_STEER_MAX, Math.min(PL_DRIVE_STEER_MAX, plDriveCarX + steer * PL_DRIVE_STEER_SPEED * dt));
   if (plDriveCar) {
-    plDriveCar.position.z = Math.max(15 - PL_DRIVE_ROAD_LEN + 10, plDriveCar.position.z - plDriveSpeed * dt);
+    plDriveCar.position.z = Math.min(10, Math.max(15 - PL_DRIVE_ROAD_LEN + 10, plDriveCar.position.z - plDriveSpeed * dt));
+    plDriveCar.position.x = plDriveCarX;
+    // Nose tips toward the steering direction, so the steer reads.
+    plDriveCar.rotation.y = Math.PI - steer * 0.12;
     if (plDriveView === 'incar' && plDriveCar.userData.headPos) {
       // In-car view: from the driver's seat, over the steering wheel,
       // looking down the road through the windscreen.
@@ -1025,13 +1041,14 @@ function updatePrologueDrive(dt, t) {
       homeCamera.lookAt(head.x, 1.0, head.z - 20);
     } else {
       // Chase view: behind and above the car, so the player sees himself
-      // driving. The camera sits at the fixed 4 m distance.
-      homeCamera.position.set(0, 1.7 + 4 * 0.35 + Math.sin(t * 6) * 0.02, plDriveCar.position.z + 4 + 1.5);
-      homeCamera.lookAt(0, 1.0, plDriveCar.position.z - 8);
+      // driving. The camera sits at the fixed 4 m distance and follows
+      // the car's lane and steering, so the car never slides out of view.
+      homeCamera.position.set(plDriveCarX, 1.7 + 4 * 0.35 + Math.sin(t * 6) * 0.02, plDriveCar.position.z + 4 + 1.5);
+      homeCamera.lookAt(plDriveCarX, 1.0, plDriveCar.position.z - 8);
     }
   } else if (homeCamera) {
     homeCamera.position.z -= plDriveSpeed * dt;
-    homeCamera.position.x = 0;
+    homeCamera.position.x = plDriveCarX;
     homeCamera.position.y = 1.7 + Math.sin(t * 6) * 0.02;
     homeCamera.rotation.order = 'YXZ';
     homeCamera.rotation.y = 0; homeCamera.rotation.x = 0; homeCamera.rotation.z = 0;
