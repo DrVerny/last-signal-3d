@@ -1073,7 +1073,7 @@ function updateSneakers() {
 // Walk: the rigged model plays its embedded Walk clip (feet stepping,
 // not gliding) and Idle when still; the procedural fallback swings its
 // limbs. Only runs while the avatar is standing/walking.
-export function updateAvatarWalk(moving, dt) {
+export function updateAvatarWalk(moving, dt, running) {
   if (avatarRigged && avatarRig) {
     if (avatarPose !== 'stand' || !avatarMixer) return;
     const d = dt || 0.016;
@@ -1087,6 +1087,9 @@ export function updateAvatarWalk(moving, dt) {
         }
         avatarMoveAction = want;
       }
+      // Run at run pace: the Walk clip at 1x while the body moves at
+      // RUN_MULT would glide, so match the clip to the speed.
+      if (avatarWalkAction) avatarWalkAction.timeScale = running ? RUN_MULT : 1;
       avatarMixer.update(d);
       // The Walk clip moves the root bone forward as it walks; pin the
       // root back to its rest spot so the avatar walks in place and the
@@ -1103,7 +1106,7 @@ export function updateAvatarWalk(moving, dt) {
   const p = avatarParts;
   if (!p || avatarPose !== 'stand') return;
   if (moving) {
-    avatarWalkPhase += dt * 7;
+    avatarWalkPhase += dt * 7 * (running ? RUN_MULT : 1);
     const s = Math.sin(avatarWalkPhase);
     p.legL.hip.rotation.x = s * 0.55;
     p.legR.hip.rotation.x = -s * 0.55;
@@ -1137,6 +1140,11 @@ export function updateAvatarWalk(moving, dt) {
 // (the next frame restored the drifted position). Restoring in both
 // modes snaps the camera back onto the player on the toggle frame.
 let playerPos = null;
+// The last direction the avatar faced while moving (rotation.y). The
+// face stays locked to it when the player stops, instead of turning
+// back to the camera yaw, so walking at an angle toward a building
+// keeps his face pointed at it. Null until the first move in a scene.
+let lastFaceYaw = null;
 // Reset the stored player ground position (used by Reset view): the
 // next frame's beginPlayerFrame would otherwise teleport the camera
 // straight back to the old spot and undo the reset.
@@ -1157,8 +1165,9 @@ export function beginPlayerFrame(camera, eyeY) {
   } catch (e) { /* ignore */ }
 }
 // Places the avatar at the player's ground position, faces it toward the
-// movement (or the camera yaw when still), and - in third-person - puts
-// the camera behind and above the avatar instead of at the eyes.
+// movement (and keeps that facing when still, never snapping back to the
+// camera yaw), and - in third-person - puts the camera behind and above
+// the avatar instead of at the eyes.
 // o: { scene, camera, x, z, yaw, pitch, moving, moveDx, moveDz, dt, t, eyeY, camBounds, camDist }
 // The act still owns movement and bounds; this only positions the avatar
 // and overrides the camera in third-person. Returns true when the camera
@@ -1185,6 +1194,7 @@ export function applyPlayerPresence(o) {
     detachAvatar();
     try { o.scene.add(a); } catch (e) { return false; }
     avatarScene = o.scene;
+    lastFaceYaw = null; // new scene: face the camera yaw until he moves
   }
   // Remember the player ground position for the next frame's movement.
   playerPos = { x: o.x, z: o.z };
@@ -1192,9 +1202,12 @@ export function applyPlayerPresence(o) {
   if (!thirdPerson) { a.visible = false; return false; }
   a.visible = true;
   if (avatarPose !== 'stand') setAvatarPose('stand');
-  // Face the movement direction while moving; face the camera yaw when still.
-  let faceYaw = o.yaw;
-  if (o.moving && (o.moveDx || o.moveDz)) faceYaw = Math.atan2(o.moveDx, o.moveDz);
+  // Face the movement direction while moving, and STAY facing it when
+  // still: the face never turns back to the camera yaw, so walking at an
+  // angle toward a building keeps his face pointed at it, in every
+  // camera view. The last movement direction holds until he moves again.
+  if (o.moving && (o.moveDx || o.moveDz)) lastFaceYaw = Math.atan2(o.moveDx, o.moveDz);
+  const faceYaw = lastFaceYaw !== null ? lastFaceYaw : o.yaw;
   // The avatar is built facing +z, so rotation.y = faceYaw faces it that way.
   a.rotation.y = faceYaw;
   // The avatar's feet sit on the ground the player walks on (o.groundY,
@@ -1205,7 +1218,12 @@ export function applyPlayerPresence(o) {
   // A small step bob while walking, so the walk reads.
   const bobY = o.moving ? Math.abs(Math.sin((o.t || 0) * 7)) * 0.03 : 0;
   a.position.set(o.x, groundY + bobY, o.z);
-  updateAvatarWalk(o.moving, o.dt || 0.016);
+  // Run detection for the walk animation: the acts pass the moveDelta
+  // probe at speed 1, so walking peaks at sqrt(2) (diagonal) and
+  // running starts at RUN_MULT (Shift held). Above 1.5 he is running,
+  // and the legs must step at run pace or they glide under him.
+  const running = o.moving && Math.hypot(o.moveDx || 0, o.moveDz || 0) > 1.5;
+  updateAvatarWalk(o.moving, o.dt || 0.016, running);
   // Third-person camera: behind the avatar relative to the look yaw, and
   // above it. Forward is (-sin yaw, -cos yaw), so behind is the opposite.
   // camDist shortens the distance in tight spaces (the train car); the
@@ -1249,11 +1267,14 @@ export function applyPlayerPresence(o) {
 }
 
 // ---------- Movement ----------
-// Movement vector for one frame. First-person keeps the existing
-// world-aligned movement (W always moves -z, A always moves -x), so the
-// desktop feel does not change. Third-person is camera-relative: W moves
-// toward where the camera looks, so walking feels natural behind the
-// avatar. Returns { dx, dz } in world space.
+// Movement vector for one frame. Camera-relative in every view: W moves
+// toward where the camera looks, D moves screen-right, so the keys never
+// invert when the camera turns, in first-person or third-person. Run:
+// hold Shift first, then W (or any direction) to run at about 1.9x walk
+// speed. Returns { dx, dz } in world space.
+// RUN_MULT is shared by moveDelta and updateAvatarWalk, so the legs
+// step at run pace instead of gliding.
+const RUN_MULT = 1.9;
 export function moveDelta(keys, yaw, speed) {
   let f = 0, s = 0;
   if (keys['w']) f += 1;
@@ -1261,12 +1282,10 @@ export function moveDelta(keys, yaw, speed) {
   if (keys['d']) s += 1;
   if (keys['a']) s -= 1;
   if (!f && !s) return { dx: 0, dz: 0, f: 0, s: 0 };
-  if (thirdPerson) {
-    const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
-    const rx = Math.cos(yaw), rz = -Math.sin(yaw);
-    return { dx: (fx * f + rx * s) * speed, dz: (fz * f + rz * s) * speed, f, s };
-  }
-  return { dx: s * speed, dz: -f * speed, f, s };
+  const sp = speed * (keys['shift'] ? RUN_MULT : 1);
+  const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+  const rx = Math.cos(yaw), rz = -Math.sin(yaw);
+  return { dx: (fx * f + rx * s) * sp, dz: (fz * f + rz * s) * sp, f, s };
 }
 
 // ---------- Wall collision ----------
