@@ -2755,6 +2755,12 @@ function addStaff(scene, o) {
   if (o.sex) p.sexWanted = o.sex;
   p.group.position.set(o.x, baseY, o.z);
   p.phase = 0;
+  // Face the heading from the very first rendered frame: the rigged
+  // build never sets the group's initial rotation, so an Atlas rig
+  // (native face -Z) starts facing the back wall until the per-frame
+  // update corrects it, and that update never runs while the player
+  // sits in a lobby chair. Same formula updatePedestrian uses.
+  p.group.rotation.y = p.heading + (p.faceYaw || 0);
   // A standing staff figure must never be frustum-culled by a stale
   // skinned-mesh bounding sphere: the symposium Host's label floated
   // with no figure under it on the live check while the scene graph
