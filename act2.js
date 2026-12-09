@@ -841,6 +841,12 @@ function getOutOfParkedCar() {
   // Swing the door open (animated in the animate loop), wait a beat,
   // then swing it shut by itself, so it never stays hanging open.
   doorSwing = { group: seat.door, t: 0, phase: 'open' };
+  // Stepping out at the arrival lot: the lot bounds must already be
+  // in force, or the per-frame camera clamp shoves the camera to the
+  // stale mission bounds (the station view, z 294-314) and he lands
+  // in a blue void instead of beside the car. Mission lots keep the
+  // bounds they already have.
+  if (seat.car === arrivalCar) camBounds = ARRIVAL_LOT_BOUNDS;
   // Step out: out of the car, on his feet, at full size, standing at
   // the get-out spot beside the driver's door, facing the building.
   try {
@@ -1029,6 +1035,14 @@ function seatIfDrove(mission, onGetOut) {
 // opens the door and steps out, and only then does the store open or the
 // interior load. A Skip (no drive) goes straight to the destination, as
 // before, and missions keep their own lots.
+// Camera bounds while the player is on foot in the shared arrival
+// lot: the lot ground is 30 x 30 with the building face at z -7, so
+// the box keeps him on the lot in front of the facade. The lot never
+// set camBounds, so the stale station view (z 294-314) clamped the
+// camera hundreds of metres away the moment he stepped out of the
+// car, into empty sky beyond the far plane - the blue void at the
+// Hotels and the Symposium Hall. Mission lots keep their own bounds.
+const ARRIVAL_LOT_BOUNDS = { x: [-14, 14], z: [-6, 14] };
 let arrivalGroup = null;
 let arrivalCar = null;
 let arrivalSavedMissionVis = null;
@@ -1237,6 +1251,10 @@ function showArrivalBeat(name, onGetOut, key) {
   arrivalGroup.add(car);
   arrivalCar = car;
   arrivalGroup.visible = true;
+  // The lot is the scene now: the walk bounds must cover it, or the
+  // per-frame camera clamp shoves the camera to the stale mission
+  // bounds the moment he steps out of the car.
+  camBounds = ARRIVAL_LOT_BOUNDS;
   arrivalPendingAction = onGetOut || null;
   // Seating must never throw past this point: a failure here used to
   // propagate into the drive completion and could leave the player
@@ -1344,6 +1362,10 @@ export function returnToParkedCar() {
     if (travelGroup) travelGroup.visible = false;
     if (trekGroup) trekGroup.visible = false;
     arrivalGroup.visible = true;
+    // Back in the lot: the walk bounds must cover it, or the
+    // per-frame camera clamp shoves the camera to the stale mission
+    // bounds and he lands in a blue void instead of beside the car.
+    camBounds = ARRIVAL_LOT_BOUNDS;
     try {
       camera.position.set(0.1, 1.7, 2);
       state.yaw = 0; state.pitch = 0;
@@ -2419,10 +2441,15 @@ function buildMission1() {
   // track, so the player's car has a marked space at the facility.
   buildParkingLot(mission1, PARKING[1].cx, PARKING[1].cz, PARKING[1].carX);
   // The area sign names this part of New York on arrival: a real board
-  // on posts, not floating text.
-  const m1Board = makePostBoard('RONDOUT - UPSTATE NEW YORK', '', 7, 1.6, 4.0);
+  // hung flat on the lobby wall, not on pipes in front of it. The lobby
+  // face is only 4.5 m high, so the board is the short 1.0 m one at
+  // y 3.84, above the entrance canopy and under the roofline. Shifted
+  // west to x -3 so it never overlaps the RONDOUT DAM sign on the same
+  // face. The wall face is z -0.75, so z -0.67 puts the backing box
+  // just proud of the wall, the same offset the arrival boards use.
+  const m1Board = makeWallBoard('RONDOUT - UPSTATE NEW YORK', '', 7, 1.0);
   m1Board.name = 'areaSign'; m1Board.userData.areaName = 'RONDOUT - UPSTATE NEW YORK';
-  m1Board.position.set(0, 4.0, 2.5); mission1.add(m1Board);
+  m1Board.position.set(-3.0, 3.84, -0.67); mission1.add(m1Board);
   // The station door hangs in a hinge group at its left edge, so it can
   // swing open instead of vanishing when the player enters. The slab,
   // the raised panels and the brass lever handles on both faces all ride
