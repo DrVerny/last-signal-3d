@@ -10,7 +10,7 @@ import { initFlashlight, toggleFlashlight, updateFlashlight } from './flashlight
 import { runHoldQTE } from './qte.js';
 import { showActionBanner, hideActionBanner, flashScreen, dist2D, makeActionMarker } from './action.js';
 import { grantPayout } from './economy.js';
-import { moveDelta, applyPlayerPresence, beginPlayerFrame, setPlayerPos, paintFaceOnMesh, addSkinToneVariation, addJointedFingers, addFaceFeatures, FIST_SCALE } from './player.js';
+import { moveDelta, applyPlayerPresence, beginPlayerFrame, setPlayerPos, setThirdPerson, isThirdPerson, paintFaceOnMesh, addSkinToneVariation, addJointedFingers, addFaceFeatures, FIST_SCALE } from './player.js';
 // THE LAST SIGNAL - Act I: The 4 Train - 3D prototype
 // Original short dialogue in the spirit of the script; no long verbatim copying.
 // Sealed choice: hidden until reveal. In demo mode it is simulated locally;
@@ -43,7 +43,8 @@ const OBJ = [
   'Repair the relay (match the circuit): click the tiles to match the gold pattern',
   'Count the passengers and help Walter: click the passengers, then Walter',
   'Make a sealed choice: which line gets priority power - pick a choice',
-  'Find the RESET circuit board in the car: click the green RESET board'
+  'Find the RESET circuit board in the car: click the green RESET board',
+  'Optional: take a seat on a bench - press E or tap Sit down near an empty seat'
 ];
 function setObjectives(doneCount) {
   document.getElementById('objList').innerHTML = OBJ.map((o, i) =>
@@ -609,6 +610,13 @@ for (const sx of [-1, 1]) for (let z = -6; z <= 6; z += 2) {
 // seams, a steel divider/armrest between neighbours, and a plinth underneath.
 // Two bench sections per side (either side of the centre doors), 5 seats each:
 // 20 seats total. Walter sits on the rear left bench (see MODEL_DEFS).
+// TRAIN_SEATS records every bench for the sit-down feature (see the sit
+// functions near resetView): { side, z } for all 24 benches. Seated eye
+// height is 1.05 m: seat pan 0.47 m plus a seated torso.
+const TRAIN_SEATS = []; // filled by the loop below
+const SEATED_EYE_Y = 1.05;
+let trainSeated = null; // { side, z, yaw, pitch, standX, standZ, wasThird } or null while standing
+let trainSeatBtn = null; // lazily created Sit down / Stand up button (see ensureTrainSeatBtn)
 function buildSeat(side, zc) {
   const g = new THREE.Group();
   const xBase = side * 1.21, xWall = side * 1.44;
@@ -626,7 +634,7 @@ function buildSeat(side, zc) {
   div.position.set(side * 1.05, 0.58, 0.25); g.add(div);
   g.position.z = zc; scene.add(g); return g;
 }
-for (const sx of [-1, 1]) for (const zc of [-6.0, -5.5, -5.0, -4.5, -4.0, -3.5, 3.5, 4.0, 4.5, 5.0, 5.5, 6.0]) buildSeat(sx, zc);
+for (const sx of [-1, 1]) for (const zc of [-6.0, -5.5, -5.0, -4.5, -4.0, -3.5, 3.5, 4.0, 4.5, 5.0, 5.5, 6.0]) { buildSeat(sx, zc); TRAIN_SEATS.push({ side: sx, z: zc }); }
 // Poles: vertical stanchions at each door edge and at bench-section ends, plus
 // a centre pole by each door, all brushed steel with env reflections
 for (const z of [-1.35, 1.35, -2.9, 2.9, -6.9, 6.9]) {
@@ -1313,6 +1321,7 @@ const TRAIN_CAM_DIST = 2.2;
 const DEFAULT_VIEW = { x: 0, y: 1.6, z: 4, yaw: 0.23, pitch: 0 };
 function resetView() {
   if (!actActive) return;
+  if (trainSeated) standUp(); // standing first, so the seat does not pull the camera back
   if (exteriorView) { exteriorView = false; const btn = document.getElementById('exteriorBtn'); if (btn) btn.textContent = 'Exterior'; setExteriorViewRestore(); }
   camera.position.set(DEFAULT_VIEW.x, DEFAULT_VIEW.y, DEFAULT_VIEW.z);
   state.yaw = DEFAULT_VIEW.yaw; state.pitch = DEFAULT_VIEW.pitch;
@@ -1330,8 +1339,73 @@ function setExteriorViewRestore() {
   platformSlab.visible = true; platformWall.visible = true;
 }
 document.getElementById('resetViewBtn').onclick = resetView;
+// ---------- Sitting on the train benches ----------
+// Ambient only: sitting never blocks an objective, the blackout, the
+// repair or the sealed choice. Walter's rear left bench (side -1, z 4.5)
+// is occupied, so it is never offered; every other bench is free. While
+// seated the camera sits on the bench at seated eye height facing
+// forward along the train (direction of travel, -z), walking is off, and
+// E or the on-screen button stands the player back up in the aisle
+// beside the seat. Sitting is off during the debris run and in the
+// exterior view. Third person is parked in first person while seated
+// (the camera IS the player here) and restored on standing.
+function nearestTrainSeat() {
+  if (trainSeated || runActive || exteriorView || !actActive) return null;
+  let best = null, bestD = 0.95;
+  for (const s of TRAIN_SEATS) {
+    if (s.side === -1 && s.z === 4.5) continue; // Walter's bench is occupied
+    const d = dist2D(camera.position.x, camera.position.z, s.side * 1.21, s.z);
+    if (d < bestD) { bestD = d; best = s; }
+  }
+  return best;
+}
+function ensureTrainSeatBtn() {
+  if (trainSeatBtn) return trainSeatBtn;
+  try {
+    const b = document.createElement('button');
+    b.type = 'button'; b.id = 'trainSeatBtn';
+    b.style.cssText = 'position:fixed;right:14px;bottom:86px;z-index:18;display:none;' +
+      'background:rgba(8,14,20,.92);border:1px solid #ffd166;border-radius:10px;' +
+      'color:#ffd166;font-size:15px;padding:10px 16px;letter-spacing:1px;cursor:pointer;';
+    b.onclick = () => { if (actActive) toggleTrainSeat(); };
+    document.body.appendChild(b);
+    trainSeatBtn = b;
+  } catch (e) { trainSeatBtn = null; }
+  return trainSeatBtn;
+}
+function updateTrainSeatPrompt() {
+  const b = ensureTrainSeatBtn();
+  if (!b) return;
+  if (!actActive || exteriorView || runActive) { b.style.display = 'none'; return; }
+  if (trainSeated) { b.textContent = 'Stand up - press E or tap here'; b.style.display = 'block'; return; }
+  if (nearestTrainSeat()) { b.textContent = 'Sit down - press E or tap here'; b.style.display = 'block'; }
+  else b.style.display = 'none';
+}
+function sitDown(seat) {
+  if (!seat || trainSeated) return;
+  trainSeated = { side: seat.side, z: seat.z, yaw: state.yaw, pitch: state.pitch, standX: seat.side * 0.7, standZ: seat.z, wasThird: false };
+  try { trainSeated.wasThird = isThirdPerson(); if (trainSeated.wasThird) setThirdPerson(false); } catch (e) { /* camera mode is best effort */ }
+  try { setPlayerPos(seat.side * 1.21, seat.z); } catch (e) { /* ignore */ }
+  state.yaw = 0; state.pitch = 0; // face forward along the train, direction of travel (-z)
+  toast('You take a seat. Press E or tap Stand up to get up again.');
+  updateTrainSeatPrompt();
+}
+function standUp() {
+  if (!trainSeated) return;
+  const s = trainSeated; trainSeated = null;
+  try { setPlayerPos(s.standX, s.standZ); } catch (e) { /* ignore */ }
+  state.yaw = s.yaw; state.pitch = s.pitch;
+  try { if (s.wasThird) setThirdPerson(true); } catch (e) { /* ignore */ }
+  updateTrainSeatPrompt();
+}
+function toggleTrainSeat() {
+  if (!actActive || exteriorView || runActive) return;
+  if (trainSeated) { standUp(); return; }
+  const seat = nearestTrainSeat();
+  if (seat) sitDown(seat);
+}
 const keys = {};
-addEventListener('keydown', e => { if (!actActive) return; keys[e.key.toLowerCase()] = true; if (e.key.toLowerCase() === 'r') resetView(); if (e.key.toLowerCase() === 'f') toggleFlashlight(); if (e.key.toLowerCase() === 'v') setExteriorView(!exteriorView); });
+addEventListener('keydown', e => { if (!actActive) return; const k = e.key.toLowerCase(); keys[k] = true; if (k === 'r') resetView(); if (k === 'f') toggleFlashlight(); if (k === 'v') setExteriorView(!exteriorView); if (k === 'e' && !e.repeat) toggleTrainSeat(); });
 addEventListener('keyup', e => { if (!actActive) return; keys[e.key.toLowerCase()] = false; });
 function animate() {
   if (!actActive) return;
@@ -1357,18 +1431,22 @@ function animate() {
   } else {
     // In third-person the camera was left behind the avatar last frame;
     // put it back on the player before moving, or movement starts from
-    // the wrong place.
-    beginPlayerFrame(camera, 1.6);
-    const mv = moveDelta(keys, state.yaw, sp);
-    camera.position.x += mv.dx; camera.position.z += mv.dz;
-    camera.position.x = Math.max(-1.05, Math.min(1.05, camera.position.x));
-    camera.position.z = Math.max(-7.0, Math.min(7.0, camera.position.z));
+    // the wrong place. Seated on a bench, the camera stays on the seat
+    // at seated eye height and walking is off; looking around still works.
+    const seated = !!trainSeated;
+    beginPlayerFrame(camera, seated ? SEATED_EYE_Y : 1.6);
+    if (!seated) {
+      const mv = moveDelta(keys, state.yaw, sp);
+      camera.position.x += mv.dx; camera.position.z += mv.dz;
+      camera.position.x = Math.max(-1.05, Math.min(1.05, camera.position.x));
+      camera.position.z = Math.max(-7.0, Math.min(7.0, camera.position.z));
+    }
     camera.rotation.order = 'YXZ';
     // Slight handheld sway (depth-of-field feel comes from the vignette + grain overlays)
     const sway = document.getElementById('dialogue').classList.contains('hidden') ? 1 : 0.4;
     camera.rotation.y = state.yaw + Math.sin(t * 0.7) * 0.004 * sway;
     camera.rotation.x = state.pitch + Math.sin(t * 0.9 + 1.3) * 0.003 * sway;
-    camera.position.y = 1.6 + Math.sin(t * 0.8) * 0.012 * sway;
+    camera.position.y = (seated ? SEATED_EYE_Y : 1.6) + Math.sin(t * 0.8) * 0.012 * sway * (seated ? 0.3 : 1);
   }
   // Dust drifts slowly through the light shafts
   const pos = dustGeo.attributes.position;
@@ -1498,7 +1576,8 @@ function animate() {
   updateFlashlight(); // flashlight rides on the camera (no-op when off)
   // Sound: footsteps while moving, heartbeat and score tension by stage.
   // Blackout is tense; a low battery is worse; the debris run is worst.
-  const moving = keys['w'] || keys['a'] || keys['s'] || keys['d'];
+  // Seated, no footsteps: the player is not walking.
+  const moving = !trainSeated && (keys['w'] || keys['a'] || keys['s'] || keys['d']);
   let tension = 0.2, hb = 0;
   if (state.stage === 'blackout') { tension = 0.6; hb = 72; }
   else if (state.stage === 'after') { tension = state.timer <= 180 ? 0.85 : 0.35; hb = state.timer <= 180 ? 105 : 0; }
@@ -1507,14 +1586,16 @@ function animate() {
   soundTick(dt, { moving, heartbeatBpm: hb });
   updateTrainRun(dt); // Act I dodge run, no-op when inactive
   // Third-person: show the player avatar and put the camera behind it.
-  // Skipped in the exterior orbit view, which has its own camera. The
-  // camera is clamped inside the car at 2.2 m (TRAIN_CAM_BOUNDS /
-  // TRAIN_CAM_DIST above), so it can never clip through the roof or
-  // walls, and Reset/R/C/V always land back inside.
-  if (!exteriorView) {
+  // Skipped in the exterior orbit view, which has its own camera, and
+  // while seated on a bench, where the first-person seat view owns the
+  // camera. The camera is clamped inside the car at 2.2 m
+  // (TRAIN_CAM_BOUNDS / TRAIN_CAM_DIST above), so it can never clip
+  // through the roof or walls, and Reset/R/C/V always land back inside.
+  if (!exteriorView && !trainSeated) {
     const mv2 = moveDelta(keys, state.yaw, 1);
     applyPlayerPresence({ scene, camera, x: camera.position.x, z: camera.position.z, yaw: state.yaw, pitch: state.pitch, moving, moveDx: mv2.dx, moveDz: mv2.dz, dt, t, eyeY: 1.6, camBounds: TRAIN_CAM_BOUNDS, camDist: TRAIN_CAM_DIST });
   }
+  updateTrainSeatPrompt(); // show Sit down near a free bench, Stand up while seated
   renderer.render(scene, camera);
 }
 animate();
@@ -1830,6 +1911,7 @@ export function stopAct() {
   try { stopSpeaking(); } catch (e) { /* ignore */ }
   try { document.getElementById('dialogue').classList.add('hidden'); } catch (e) { /* ignore */ }
   try { document.getElementById('repairModal').classList.add('hidden'); } catch (e) { /* ignore */ }
+  try { if (trainSeatBtn) trainSeatBtn.style.display = 'none'; } catch (e) { /* ignore */ }
   try { disposeScene(scene); } catch (e) { /* ignore */ }
 }
 document.getElementById('cinemaBtn').onclick = () => {
