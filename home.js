@@ -12,9 +12,10 @@ import * as THREE from 'three';
 import { canvas, renderer, disposeScene, showFrameErrorBanner, healMorphsIfDirty, healMorphInfluences } from './core.js';
 import { getBalance, moneyFmt, grantPayout, spendMoney, getEquippedCarDef, getFuel, refillFuel, consumeFuelMiles } from './economy.js';
 import { makeCrowd, makePedestrian, updatePedestrian, showBriefing } from './action.js';
-import { makeSeatedPerson, updateSeatedPerson, onCrowdReady, pickLook } from './crowd.js';
+import { makeSeatedPerson, updateSeatedPerson, onCrowdReady, pickLook, makeRiggedPerson } from './crowd.js';
 import { moveDelta, applyPlayerPresence, beginPlayerFrame, setPlayerPos, getPlayerPos, buildCar, buildPlayerCar, hasKey, giveKey, getAvatar, setAvatarPose, detachAvatar, setThirdPerson, resolveMove, addBoxCollider, clearPinchPointers } from './player.js';
 import { readingTimeMs, speakLine } from './speak.js';
+import { sfxHorn } from './sound.js';
 
 let homeActive = false, homeRaf = 0, homeScene = null, homeCamera = null;
 let homeKind = null, homeOnLeave = null;
@@ -29,11 +30,18 @@ let homeStart = { x: 0, y: 1.7, z: 4, yaw: 0 };
 // is always findable inside the room, so the player can never get stuck.
 let homeDoors = [];
 let homeDoorLockedAt = -10; // throttle for the "locked" toast at a door
+// Leaving a lobby through its back door (hospital only) spawns the
+// player outside at the back of the building, not at the front door:
+// set by the door that fires, read by the lobby's way back in goToLobby.
+let lobbyBackExit = false;
 // Room keys: small glowing key pickups inside a room, one per locked
 // door. Each is { x, z, keyId, keyLabel, group, label }.
 let homeRoomKeys = [];
 // Ceiling fans: the spinning blade groups, so homeAnimate can turn them.
 let homeFans = [];
+// Ambulance roof lights: the two red lens materials, flashed in
+// homeAnimateFrame while the player is at the hospital.
+let ambulanceLights = [];
 // Wind tunnel lab: the tunnel fan blades, the gauge needle and reading,
 // and the run state. The fan spins up when the player runs the tunnel.
 let tunnelFan = null, tunnelGaugeNeedle = null, tunnelGaugeCanvas = null, tunnelGaugeTex = null;
@@ -93,18 +101,57 @@ function dressUniform(p, kind) {
     const apron = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.75, 0.03), new THREE.MeshStandardMaterial({ color: 0xf2f2f2, roughness: 0.9 }));
     apron.position.set(0, 1.02, front * 0.17); apron.userData.uniformPart = true; g.add(apron);
   } else if (kind === 'doctor') {
-    // A white coat over the shirt, with a red cross on the chest.
-    const coat = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.9, 0.03), new THREE.MeshStandardMaterial({ color: 0xf5f5f5, roughness: 0.9 }));
-    coat.position.set(0, 1.05, front * 0.17); coat.userData.uniformPart = true; g.add(coat);
+    // A real doctor: a long white coat (front panels, back and sides,
+    // shoulders to near the knees), a shirt and tie showing in the
+    // opening, a stethoscope around the neck with the chest pieces
+    // hanging on the chest, a name badge, and a red cross on the chest.
+    const coatMat = new THREE.MeshStandardMaterial({ color: 0xf5f5f5, roughness: 0.9 });
+    for (const sx of [-0.14, 0.14]) {
+      const panel = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.1, 0.025), coatMat);
+      panel.position.set(sx, 0.95, front * 0.17); panel.userData.uniformPart = true; g.add(panel);
+    }
+    const coatBack = new THREE.Mesh(new THREE.BoxGeometry(0.48, 1.1, 0.025), coatMat);
+    coatBack.position.set(0, 0.95, -front * 0.17); coatBack.userData.uniformPart = true; g.add(coatBack);
+    for (const sx of [-0.235, 0.235]) {
+      const side = new THREE.Mesh(new THREE.BoxGeometry(0.025, 1.1, 0.32), coatMat);
+      side.position.set(sx, 0.95, 0); side.userData.uniformPart = true; g.add(side);
+    }
+    const shirt = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.65, 0.02), new THREE.MeshStandardMaterial({ color: 0xe8f0f2, roughness: 0.9 }));
+    shirt.position.set(0, 1.2, front * 0.16); shirt.userData.uniformPart = true; g.add(shirt);
+    const tie = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.45, 0.015), new THREE.MeshStandardMaterial({ color: 0x8a2a2a, roughness: 0.7 }));
+    tie.position.set(0, 1.22, front * 0.175); tie.userData.uniformPart = true; g.add(tie);
     const crossMat = new THREE.MeshStandardMaterial({ color: 0xc0392b, roughness: 0.6 });
-    const crossV = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.17, 0.012), crossMat);
+    const crossV = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.14, 0.012), crossMat);
     crossV.position.set(0.12, 1.32, front * 0.19); crossV.userData.uniformPart = true; g.add(crossV);
-    const crossH = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.05, 0.012), crossMat);
+    const crossH = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.04, 0.012), crossMat);
     crossH.position.set(0.12, 1.32, front * 0.19); crossH.userData.uniformPart = true; g.add(crossH);
+    const badge = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.07, 0.012), new THREE.MeshStandardMaterial({ color: 0xe8e8e8, roughness: 0.5 }));
+    badge.position.set(-0.13, 1.3, front * 0.19); badge.userData.uniformPart = true; g.add(badge);
+    // Stethoscope: a dark tube over the shoulders (half torus), two
+    // tubes hanging down the chest, and a chest piece disc at each end.
+    const stethMat = new THREE.MeshStandardMaterial({ color: 0x1a1a1a, roughness: 0.5 });
+    const loop = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.022, 8, 20, Math.PI), stethMat);
+    loop.position.set(0, 1.38, front * 0.19); loop.userData.uniformPart = true; g.add(loop);
+    for (const sx of [-0.15, 0.15]) {
+      const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.3, 8), stethMat);
+      tube.position.set(sx, 1.23, front * 0.19); tube.userData.uniformPart = true; g.add(tube);
+      const piece = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.02, 12), stethMat);
+      piece.rotation.x = Math.PI / 2; piece.position.set(sx, 1.05, front * 0.2); piece.userData.uniformPart = true; g.add(piece);
+    }
   } else if (kind === 'nurse') {
-    // A white nurse cap.
+    // A nurse in teal scrubs with a white apron over them, the white
+    // nurse cap, and a small red cross badge on the apron.
+    const scrubs = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.7, 0.03), new THREE.MeshStandardMaterial({ color: 0x2e7a8a, roughness: 0.9 }));
+    scrubs.position.set(0, 1.15, front * 0.17); scrubs.userData.uniformPart = true; g.add(scrubs);
+    const apron = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.8, 0.02), new THREE.MeshStandardMaterial({ color: 0xf2f2f2, roughness: 0.9 }));
+    apron.position.set(0, 1.0, front * 0.19); apron.userData.uniformPart = true; g.add(apron);
     const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.18, 0.08, 12), new THREE.MeshStandardMaterial({ color: 0xf2f2f2, roughness: 0.85 }));
     cap.position.set(0, 1.71, 0); cap.userData.uniformPart = true; g.add(cap);
+    const crossMat = new THREE.MeshStandardMaterial({ color: 0xc0392b, roughness: 0.6 });
+    const crossV = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.12, 0.012), crossMat);
+    crossV.position.set(0, 1.3, front * 0.21); crossV.userData.uniformPart = true; g.add(crossV);
+    const crossH = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.035, 0.012), crossMat);
+    crossH.position.set(0, 1.3, front * 0.21); crossH.userData.uniformPart = true; g.add(crossH);
   } else if (kind === 'engineer' || kind === 'worker') {
     // A hard hat: yellow for the lab engineers, orange for plant crew.
     const hatMat = new THREE.MeshStandardMaterial({ color: kind === 'engineer' ? 0xf2c230 : 0xe8761a, roughness: 0.5 });
@@ -135,6 +182,38 @@ function updateOfficer(p, dt) {
   if (!p) return;
   updatePedestrian(p, dt);
   if (p.uniform && p.group !== p.uniformGroup) dressUniform(p, p.uniform);
+  // Sex guard: a person built before the crowd models loaded starts
+  // as a hidden primitive and upgrades to a rigged model later, and
+  // that upgrade does not carry the requested sex, so it can land on
+  // the wrong-sex rig (a female doctor, a male nurse). The upgrade
+  // also does not copy the model onto the person, so an upgraded rig
+  // is recognised by rigged being true with no model: it is rebuilt
+  // from the same look, body and age with the wanted sex and swapped
+  // in place, which is correct by construction. A directly built rig
+  // is only rebuilt when its model has the wrong sex.
+  if (p.sexWanted && !p.sexFixed && p.rigged) {
+    const wrongSex = (p.model && p.model.sex && p.model.sex !== p.sexWanted) || !p.model;
+    if (wrongSex) {
+      const now = Date.now();
+      if (!p.sexFixAt || now - p.sexFixAt > 2000) {
+        p.sexFixAt = now;
+        try {
+          const r = makeRiggedPerson({ x: p.x, z: p.z, heading: p.heading, speed: p.speed, idle: true, look: p.look, body: p.body, age: p.age, sex: p.sexWanted, baseY: p.baseY || 0 });
+          if (r) {
+            const parent = p.group.parent;
+            const pos = p.group.position.clone(), rot = p.group.rotation.clone();
+            if (parent) parent.remove(p.group);
+            r.group.position.copy(pos); r.group.rotation.copy(rot);
+            if (parent) parent.add(r.group);
+            p.group = r.group; p.mixer = r.mixer; p.rootBone = r.rootBone; p.rootRest = r.rootRest;
+            p.headBone = r.headBone; p.torsoBone = r.torsoBone; p.stoop = r.stoop; p.rigged = true;
+            p.faceYaw = r.faceYaw; p.model = r.model; p.sexFixed = true;
+            if (p.uniform) dressUniform(p, p.uniform);
+          }
+        } catch (e) { /* the wrong-sex rig stays rather than breaking the scene */ }
+      }
+    }
+  }
 }
 // The bed the player sleeps in, for the sleep view: { x, z, w }.
 let currentBedPos = null;
@@ -142,6 +221,14 @@ let currentBedPos = null;
 // him from the bedside. sleepRestDone marks the rest as saved.
 let sleeping = false, sleepT = 0, sleepRestDone = false;
 let homeTargets = [];
+// Sittable chairs (see registerSeat): each seat is { x, z, ry, y,
+// standX, standZ, occupied }. homeSeated is the seat the player is
+// sitting on now, or null. seatPromptOn tracks the sit prompt in the
+// home bar, so it is set once when the player walks up to a seat and
+// cleared once when he walks away.
+let homeSeats = [];
+let homeSeated = null;
+let seatPromptOn = false;
 let homeDragging = false, homeLx = 0, homeLy = 0, homeDragMoved = 0;
 const homeKeys = {};
 // Held-key suppression, same rule as act2.js: a key already held when
@@ -187,7 +274,7 @@ let terminalTicket = false;
 let terminalSeated = false; // seated in the parked car at the terminal front
 let terminalFrontOnFoot = false; // came back out of the hall on foot (no seat, ticket kept)
 let terminalFrontCar = null, terminalFrontDoor = null; // parked car + its door hinge
-let terminalDoorSwing = null; // { group, t } while the car door swings open
+let terminalDoorSwing = null; // { group, t, phase } while the car door swings: 'open', then a short 'hold', then 'close' back to shut
 let terminalGetOutBtnEl = null;
 let glassDoor = null; // { panels, open, opening } revolving glass door at the front
 let glassDoorToastAt = -100, serviceDeskToastAt = -100;
@@ -307,6 +394,24 @@ function answerPhone() {
 // normal walking takes over from there. The call stays answerable on
 // the phone itself whether he is standing or sitting.
 function standUp() {
+  // Standing up from a chair (see registerSeat): back on his feet
+  // behind the chair, facing the way the chair faces, normal walking
+  // from there. Held keys are suppressed, so he does not walk off in
+  // the same frame he stands up.
+  if (homeSeated) {
+    const s = homeSeated; homeSeated = null;
+    try { const a = getAvatar(); setAvatarPose('stand'); detachAvatar(); } catch (e) { /* ignore */ }
+    if (homeCamera) {
+      homeCamera.position.set(s.standX, 1.7, s.standZ);
+      homeYaw = s.ry + Math.PI; if (homeYaw > Math.PI) homeYaw -= Math.PI * 2;
+      homePitch = 0;
+    }
+    try { setPlayerPos(s.standX, s.standZ); } catch (e) { /* ignore */ }
+    homeSuppressHeldKeys();
+    showHomeToast('You stand up.');
+    showHomeBar(homeKind);
+    return;
+  }
   const wasInBed = prologueInBed, wasSeated = prologueSeated;
   if (!wasInBed && !wasSeated) return;
   prologueInBed = false; prologueSeated = false;
@@ -334,21 +439,102 @@ function sitOnCouch() {
   showHomeBar(homeKind);
 }
 // Show or hide the prologue Stand up / Sit on the couch buttons. The
-// Stand button shows while lying in bed or sitting on the couch. The
-// Sit button shows only when standing near the couch before the call.
+// Stand button shows while lying in bed, sitting on the couch, or
+// sitting on a chair. The Sit button shows only when standing near the
+// couch before the call, or near a sittable chair (see registerSeat).
 function updatePrologueButtons() {
   try {
     const stand = document.getElementById('homeStandBtn');
     const sit = document.getElementById('homeSitBtn');
     if (!stand || !sit) return;
-    stand.style.display = (prologueInBed || prologueSeated) ? '' : 'none';
+    stand.style.display = (prologueInBed || prologueSeated || homeSeated) ? '' : 'none';
     let nearCouch = false;
     if (homeActive && homePrologue && homeKind === 'mansion' && !homeCallDone && !prologueInBed && !prologueSeated && homeCamera) {
       const dx = homeCamera.position.x - COUCH_SIT.x, dz = homeCamera.position.z - COUCH_SIT.z;
       nearCouch = dx * dx + dz * dz < 1.8 * 1.8;
     }
-    sit.style.display = nearCouch ? '' : 'none';
+    const seat = (!prologueInBed && !prologueSeated && !homeSeated && !sleeping && !terminalSeated) ? nearestHomeSeat(1.8) : null;
+    if (nearCouch) { sit.textContent = 'Sit on the couch'; sit.style.display = ''; setSeatPrompt(false); }
+    else if (seat) { sit.textContent = 'Sit down'; sit.style.display = ''; setSeatPrompt(true); }
+    else { sit.style.display = 'none'; setSeatPrompt(false); }
   } catch (e) { /* ignore */ }
+}
+// The sit prompt in the home bar: while the player stands near a chair
+// the bar says how to sit (E on keyboard, or the Sit down button for
+// touch). Walking away restores the place's own info line.
+function setSeatPrompt(on) {
+  if (on === seatPromptOn) return;
+  seatPromptOn = on;
+  try {
+    const info = document.getElementById('homeBarInfo');
+    if (!info) return;
+    if (on) info.textContent = 'Press E or tap Sit down to sit here.';
+    else showHomeBar(homeKind);
+  } catch (e) { /* ignore */ }
+}
+// Sittable chairs: register one seat per chair or bench. ry is the way
+// the sitter faces (avatar rotation.y: 0 faces south, PI faces north,
+// PI/2 faces east, -PI/2 faces west). The seat gets an invisible hit
+// box, so tapping the chair sits the player on it. Standing up puts
+// him behind the chair (the side he walked up from), 0.8 m out, clear
+// of the seat's own collider; stand 'front' stands him in front
+// instead (police benches: behind is the wall), and standX/standZ
+// place him exactly (symposium stage chairs: off the stage, on the
+// floor in front of it). y is the floor the chair stands on (1.06 on
+// the symposium stage, 0 everywhere else).
+function registerSeat(scene, x, z, ry, opts) {
+  const o = opts || {};
+  const seat = { x, z, ry: ry || 0, y: o.y || 0, occupied: false };
+  const dir = o.stand === 'front' ? 1 : -1;
+  seat.standX = o.standX !== undefined ? o.standX : x + Math.sin(seat.ry) * 0.8 * dir;
+  seat.standZ = o.standZ !== undefined ? o.standZ : z + Math.cos(seat.ry) * 0.8 * dir;
+  const hb = hitBox(scene, o.w || 0.7, 1.0, o.d || 0.7, x, (o.y || 0) + 0.5, z, 'seat');
+  hb.userData.seatRef = seat;
+  homeSeats.push(seat);
+  return seat;
+}
+// The nearest free seat to the player (by his ground position, not the
+// camera, which sits metres behind him in third person), within maxD
+// metres, or null. Occupied seats (a symposium seat with an audience
+// member in it) never count.
+function nearestHomeSeat(maxD) {
+  if (!homeSeats.length) return null;
+  let pp = null;
+  try { pp = getPlayerPos(); } catch (e) { /* ignore */ }
+  if (!pp && homeCamera) pp = { x: homeCamera.position.x, z: homeCamera.position.z };
+  if (!pp) return null;
+  let best = null, bestD = maxD * maxD;
+  for (const s of homeSeats) {
+    if (s.occupied) continue;
+    const dx = pp.x - s.x, dz = pp.z - s.z, d2 = dx * dx + dz * dz;
+    if (d2 < bestD) { bestD = d2; best = s; }
+  }
+  return best;
+}
+// Sit on a chair: the player sits (avatar in the sit pose, facing the
+// seat direction) and movement pauses until he stands up again. The
+// seat's own collider is never resolved against while he sits: the
+// seated branch in homeAnimateFrame returns before movement runs, so
+// the collider cannot push him out of the chair, and standing up puts
+// him clear of it.
+function sitOnSeat(seat) {
+  if (!seat || seat.occupied || homeSeated || prologueInBed || prologueSeated || sleeping || terminalSeated) return;
+  if (!homeActive || !homeCamera) return;
+  homeSeated = seat;
+  homeYaw = seat.ry + Math.PI;
+  if (homeYaw > Math.PI) homeYaw -= Math.PI * 2;
+  homePitch = 0;
+  try { setPlayerPos(seat.x, seat.z); } catch (e) { /* ignore */ }
+  homeSuppressHeldKeys();
+  showHomeToast('You sit down. Press E or tap Stand up to stand.');
+  showHomeBar(homeKind);
+}
+// The Sit button in the home bar: on the prologue couch it sits the
+// player on the couch; anywhere else it sits him on the nearest chair.
+function sitDown() {
+  if (homePrologue && homeKind === 'mansion' && !homeCallDone && !prologueSeated) { sitOnCouch(); return; }
+  const seat = nearestHomeSeat(1.8);
+  if (seat) sitOnSeat(seat);
 }
 
 function mat(color, opts) { return new THREE.MeshStandardMaterial(Object.assign({ color, roughness: 0.9, metalness: 0.02 }, opts || {})); }
@@ -614,6 +800,19 @@ function saveHomeGame(kind) {
   } catch (e) { /* private mode */ }
   showHomeToast('Game saved - ' + (kind === 'mansion' ? 'The Mansion' : kind === 'safehouse' ? 'Safe House' : kind) + '. Balance: ' + moneyFmt(getBalance()));
 }
+// Where the avatar group goes to sleep, from the bed's spot. Measured
+// in Node from the posed rig: the rig's spine sits 0.13 below the group
+// origin and its torso back 0.29 below it, so the origin goes at y 0.91
+// and the back rests on the mattress top (0.625) instead of sinking
+// into it. The head bone sits 1.09 north of the feet, so the feet go at
+// the bed centre and the head lands on the pillow (centre z - 1.1). On
+// a double bed the head goes on one pillow (pillows at x +/-0.55); a
+// single bed has one pillow at the centre.
+function sleepSpot() {
+  const b = currentBedPos;
+  if (!b) return { x: 0, y: 0.91, z: 0 };
+  return { x: b.w > 1.8 ? b.x - 0.55 : b.x, y: 0.91, z: b.z };
+}
 function doSleep() {
   // Show the player sleeping: lay the avatar flat on his back on the
   // bed and move the camera to a third-person bedside view, so the
@@ -628,8 +827,9 @@ function doSleep() {
     if (a.parent) a.parent.remove(a);
     setAvatarPose('lie');
     a.visible = true;
-    // Lie along the bed, on his back, head at the north end.
-    a.position.set(currentBedPos.x, 0.62, currentBedPos.z - 0.4);
+    // Lie along the bed, on his back, head on the pillow.
+    const s = sleepSpot();
+    a.position.set(s.x, s.y, s.z);
     // Keep the lie rotation: setAvatarPose('lie') turns the group
     // -90 deg on X so the head points north. Resetting the rotation
     // to (0,0,0) here would stand the avatar upright ON the bed.
@@ -694,7 +894,7 @@ function buildHomeBar() {
     + '<button id="homeLeaveBtn" type="button">Leave</button>';
   document.body.appendChild(bar);
   document.getElementById('homeStandBtn').onclick = () => standUp();
-  document.getElementById('homeSitBtn').onclick = () => sitOnCouch();
+  document.getElementById('homeSitBtn').onclick = () => sitDown();
   document.getElementById('homePickupBtn').onclick = () => answerPhone();
   document.getElementById('homeTerminalBtn').onclick = () => goToTerminal();
   document.getElementById('homeBoardBtn').onclick = () => boardTrain();
@@ -884,6 +1084,7 @@ function showPlDriveControls() {
       '<button id="plDriveGasBtn" type="button" style="position:absolute;right:18px;bottom:170px;width:96px;height:96px;border-radius:50%;background:#2e7a4a;color:#fff;font-size:15px;font-weight:bold;border:3px solid #4a9a6a;pointer-events:auto;touch-action:none;">GAS</button>'
       + '<button id="plDriveBrakeBtn" type="button" style="position:absolute;right:132px;bottom:180px;width:80px;height:80px;border-radius:50%;background:#8a2a2a;color:#fff;font-size:14px;font-weight:bold;border:3px solid #b04a4a;pointer-events:auto;touch-action:none;">BRAKE</button>'
       + '<button id="plDriveViewBtn" type="button" style="position:absolute;right:18px;top:120px;padding:10px 14px;font-size:14px;font-weight:bold;background:#22303a;color:#e8eef2;border:1px solid #3a4a58;border-radius:8px;pointer-events:auto;">View: 3rd person (C)</button>'
+      + '<button id="plDriveHornBtn" type="button" style="position:absolute;right:18px;top:176px;padding:10px 14px;font-size:14px;font-weight:bold;background:#22303a;color:#e8eef2;border:1px solid #3a4a58;border-radius:8px;pointer-events:auto;">Horn (H)</button>'
       + '<button id="plDriveSkipBtn" type="button" style="position:absolute;right:18px;top:64px;padding:10px 14px;font-size:14px;background:#22303a;color:#e8eef2;border:1px solid #3a4a58;border-radius:8px;pointer-events:auto;">Skip drive</button>';
     document.body.appendChild(plDriveControlsEl);
     const hold = (el, on, off) => {
@@ -895,6 +1096,7 @@ function showPlDriveControls() {
     hold(document.getElementById('plDriveGasBtn'), () => { plDrivePedalGas = true; }, () => { plDrivePedalGas = false; });
     hold(document.getElementById('plDriveBrakeBtn'), () => { plDrivePedalBrake = true; }, () => { plDrivePedalBrake = false; });
     document.getElementById('plDriveViewBtn').onclick = () => togglePlDriveView();
+    document.getElementById('plDriveHornBtn').onclick = () => { try { sfxHorn(1); } catch (err) { /* horn is decoration */ } };
     document.getElementById('plDriveSkipBtn').onclick = () => { if (plDriveActive) endPrologueDrive(); };
   }
   plDriveControlsEl.style.display = 'block';
@@ -923,7 +1125,7 @@ function updatePlDriveBanner() {
   if (left === plDriveLastMilesShown) return;
   plDriveLastMilesShown = left;
   const carName = (plDriveCar && plDriveCar.userData && plDriveCar.userData.carName) || 'City Sedan';
-  showPlDriveBanner('Driving your ' + carName + ' to Train Terminal - ' + left + ' miles to go. Hold W to drive, S to brake or reverse, A/D to steer, C to switch view, Esc or Skip to arrive.');
+  showPlDriveBanner('Driving your ' + carName + ' to Train Terminal - ' + left + ' miles to go. Hold W to drive, S to brake or reverse, A/D to steer, C to switch view, H to honk, Esc or Skip to arrive.');
 }
 // Switch the driving camera between the chase view (third-person, see
 // yourself driving) and the in-car view (from the driver's seat).
@@ -953,11 +1155,13 @@ function startPrologueDrive() {
   // press switches the drive view without also flipping the room
   // camera to first-person, and Escape arrives without reaching the
   // acts. W is gas, S is brake then reverse, A/D steer left/right.
+  // H honks the car horn, one short honk per press.
   plDriveKeyHandler = (e) => {
     if (!plDriveActive) return;
     const k = (e.key || '').toLowerCase();
     if (k === 'escape') { e.stopPropagation(); e.preventDefault(); endPrologueDrive(); return; }
     if (k === 'c' && !e.repeat) { e.stopPropagation(); e.preventDefault(); togglePlDriveView(); return; }
+    if (k === 'h' && !e.repeat) { e.stopPropagation(); e.preventDefault(); try { sfxHorn(1); } catch (err) { /* horn is decoration */ } return; }
     if (k === 'w' || k === 'a' || k === 's' || k === 'd') { e.stopPropagation(); plDriveKeys[k] = true; }
   };
   plDriveKeyUpHandler = (e) => {
@@ -1026,7 +1230,14 @@ function updatePrologueDrive(dt, t) {
   else if (plDriveSpeed < PL_DRIVE_CREEP_SPEED) plDriveSpeed = Math.min(PL_DRIVE_CREEP_SPEED, plDriveSpeed + 4 * dt);
   // Steering: slide the car across the road, clamped to the driving
   // area so it stays on the asphalt. The car keeps its lane (x +2.2)
-  // when nobody steers.
+  // when nobody steers. The clamp is also the parked-car guard: the
+  // parked cars sit at x 5.6 with a sedan half width of 0.925, so
+  // their inner face is at 4.675, and the player car at the full
+  // steer of 3.0 reaches only 3.0 + 0.925 = 3.925, leaving 0.75 m
+  // clear (even the widest equipped car, the SUV at 0.975 half
+  // width, clears by 0.70 m). The parked cars cannot be reached, so
+  // no blocking check is needed here; if the steer range ever grows,
+  // it must stay under 4.675 - 0.925 = 3.75.
   plDriveCarX = Math.max(-PL_DRIVE_STEER_MAX, Math.min(PL_DRIVE_STEER_MAX, plDriveCarX + steer * PL_DRIVE_STEER_SPEED * dt));
   if (plDriveCar) {
     plDriveCar.position.z = Math.min(10, Math.max(15 - PL_DRIVE_ROAD_LEN + 10, plDriveCar.position.z - plDriveSpeed * dt));
@@ -1066,7 +1277,8 @@ function showHomeBar(kind) {
     industry: 'INDUSTRIAL AREA - WATER TREATMENT PLANT',
     terminal: 'TRAIN TERMINAL - GRAND CENTRAL',
     terminalFront: 'TRAIN TERMINAL - GRAND CENTRAL',
-    hotel: 'HOTEL - YOUR SUITE',
+    hotel: 'HOTEL - RECEPTION',
+    hotelSuite: 'HOTEL - YOUR SUITE',
     airport: 'AIRPORT - JFK TERMINAL',
     carpark: 'CAR PARK',
     windtunnel: 'WIND TUNNEL LAB - ENGINEERING LAB',
@@ -1081,7 +1293,8 @@ function showHomeBar(kind) {
     industry: 'Drag to look around - WASD to walk - look around, then head back.',
     terminal: homePrologue ? 'Buy your ticket at the service desk (0.1 ZAMA), then board the 4 train on Platform 4.' : 'Drag to look around - WASD to walk - the 4 train is on the platform. Look around, then head back.',
     terminalFront: homePrologue ? (terminalFrontOnFoot ? 'You are outside the terminal. Walk back through the glass doors to the hall.' : 'You are parked in front of the terminal. Get out of the car and walk to the glass doors.') : 'Drag to look around - WASD to walk - the 4 train is on the platform. Look around, then head back.',
-    hotel: 'Drag to look around - WASD to walk - click the bed to sleep.',
+    hotel: 'Drag to look around - WASD to walk - check in at the reception desk, then enter your suite.',
+    hotelSuite: 'Drag to look around - WASD to walk - click the bed to sleep.',
     airport: 'Drag to look around - WASD to walk - look around, then head back.',
     carpark: 'Drag to look around - WASD to walk - rows of parked cars. Look around, then head back.',
     windtunnel: 'Drag to look around - WASD to walk - run the wind tunnel at the control panel. The phone booth on the wall gives the next mission.',
@@ -1091,7 +1304,7 @@ function showHomeBar(kind) {
   };
   document.getElementById('homeBarTitle').textContent = titles[kind] || kind;
   document.getElementById('homeBarInfo').textContent = infos[kind] || '';
-  document.getElementById('homeSleepBtn').style.display = (kind === 'mansion' || kind === 'hotel') && !homePrologue ? '' : 'none';
+  document.getElementById('homeSleepBtn').style.display = (kind === 'mansion' || kind === 'hotelSuite') && !homePrologue ? '' : 'none';
   document.getElementById('homeSaveBtn').style.display = kind === 'safehouse' && !homePrologue ? '' : 'none';
   // Prologue buttons: Go to the Terminal (after the call, in the room),
   // Board the train (in the terminal). The phone is answered on the
@@ -1130,9 +1343,10 @@ function roomShell(scene, w, d, h, floorColor, wallColor) {
 //   keyId/keyLabel: when set, the door is locked until the player has
 //     that key (the key is a pickup inside the room, see addRoomKey).
 //   action: 'leave' (default, leaves the place), 'terminal' (the
-//     prologue path: go to the Train Terminal), or 'lobby' (an entrance
+//     prologue path: go to the Train Terminal), 'lobby' (an entrance
 //     door on an exterior building: walk through it to enter the small
-//     interior lobby for that building, see goToLobby).
+//     interior lobby for that building, see goToLobby), or 'suite'
+//     (the hotel lobby door into Room 412, see goToHotelSuite).
 function addExitDoor(scene, opts) {
   const o = opts || {};
   const ry = o.ry || 0;
@@ -1186,7 +1400,7 @@ function addExitDoor(scene, opts) {
   const sign = textSprite(o.label || 'EXIT', '#2a2118', '#ffd166', o.keyId ? 'Locked - needs the ' + (o.keyLabel || 'key') : (o.action === 'lobby' ? 'Tap or walk through to enter' : 'Walk through to leave'));
   sign.scale.set(2.2, 0.55, 1); sign.position.set(0, 3.0, 0.05); g.add(sign);
   scene.add(g);
-  const door = { x: o.x || 0, z: o.z || 0, ry, keyId: o.keyId || null, keyLabel: o.keyLabel || null, action: o.action || 'leave', lobbyFor: o.lobbyFor || null, panel, hinge, glow, group: g, open: 0 };
+  const door = { x: o.x || 0, z: o.z || 0, ry, keyId: o.keyId || null, keyLabel: o.keyLabel || null, action: o.action || 'leave', lobbyFor: o.lobbyFor || null, back: !!o.back, panel, hinge, glow, group: g, open: 0 };
   homeDoors.push(door);
   // The panel is clickable, so a click on the door opens it too.
   panel.userData.doorRef = door;
@@ -1223,6 +1437,7 @@ function addExitDoor(scene, opts) {
 function goToLobby(backKind, door) {
   const ol = homeOnLeave;
   homeOnLeave = null;
+  lobbyBackExit = false; // a fresh lobby entry: no back-door exit yet
   // Coming back out of the lobby, he steps out of the door he went
   // in: the grounds re-entry spawns beside that door, facing it, so
   // he walks back to his parked car from the building instead of
@@ -1245,10 +1460,53 @@ function goToLobby(backKind, door) {
   // loop and no error on screen. Put the grounds back instead, and
   // say so on the error banner so the failure is visible, not silent.
   try {
-    enterPlace('lobby', () => { try { enterPlace(backKind, ol, spawn ? { spawn } : undefined); } catch (e) { /* ignore */ } }, { lobbyFor: backKind });
+    enterPlace('lobby', () => {
+      try {
+        // Out through the lobby BACK door (hospital only): he steps
+        // out at the back of the hospital grounds, north of the
+        // tower (z -13.5, 2.5 m out from the back door so it does not
+        // pull him straight back in), facing the building, instead
+        // of at the front door spawn.
+        if (lobbyBackExit) { lobbyBackExit = false; enterPlace(backKind, ol, { spawn: { x: 0, z: -13.5, yaw: Math.PI } }); }
+        else enterPlace(backKind, ol, spawn ? { spawn } : undefined);
+      } catch (e) { /* ignore */ }
+    }, { lobbyFor: backKind });
   } catch (e) {
     try { showFrameErrorBanner('Lobby failed to open: ' + (e && e.message ? e.message : e)); } catch (err) { /* ignore */ }
     try { enterPlace(backKind, ol, spawn ? { spawn } : undefined); } catch (err) { /* ignore */ }
+  }
+}
+// Enter the hotel suite from the hotel lobby's SUITE door: the suite
+// is a separate scene behind the lobby (see goToLobby for the same
+// pattern). The lobby's leave callback is held and handed to the
+// suite as its way back: leaving the suite re-enters the lobby
+// beside the SUITE door, and leaving the lobby runs the original
+// callback (back to the map).
+function goToHotelSuite(door) {
+  const ol = homeOnLeave;
+  homeOnLeave = null;
+  // Coming back out of the suite, he steps out of the SUITE door he
+  // went in: the lobby re-entry spawns beside that door, facing it,
+  // so he walks back to the reception desk instead of restarting at
+  // the lobby's generic start. The spawn sits 2.6 m out from the
+  // door along the line he approached on (outside the 2.2 m walk-up
+  // radius, so the door does not instantly pull him back in).
+  let spawn = null;
+  try {
+    if (door) {
+      const pp = getPlayerPos() || { x: homeCamera.position.x, z: homeCamera.position.z };
+      let dx = pp.x - door.x, dz = pp.z - door.z;
+      const l = Math.hypot(dx, dz);
+      if (l > 0.3) { dx /= l; dz /= l; spawn = { x: door.x + dx * 2.6, z: door.z + dz * 2.6, yaw: Math.atan2(dx, dz) }; }
+    }
+  } catch (e) { /* fall back to the generic spawn */ }
+  try {
+    enterPlace('hotelSuite', () => {
+      try { enterPlace('hotel', ol, spawn ? { spawn } : undefined); } catch (e) { /* ignore */ }
+    });
+  } catch (e) {
+    try { showFrameErrorBanner('Suite failed to open: ' + (e && e.message ? e.message : e)); } catch (err) { /* ignore */ }
+    try { enterPlace('hotel', ol, spawn ? { spawn } : undefined); } catch (err) { /* ignore */ }
   }
 }
 // The Fill tank button, shown only at the Filling Station: a flat
@@ -1928,6 +2186,13 @@ function buildMansion(scene) {
   addKitchen(scene, 6.5, 0, 4, 0);
   // --- Dining area (south-east): a table with four chairs.
   addDiningTable(scene, 3.8, 3.2);
+  // The four dining chairs: each faces the table, and standing up
+  // puts the player back on the side he came from (the south chair
+  // stands him beside the chair instead, the room wall is behind it).
+  registerSeat(scene, 2.2, 3.2, Math.PI / 2);
+  registerSeat(scene, 5.4, 3.2, -Math.PI / 2);
+  registerSeat(scene, 3.8, 2.1, 0);
+  registerSeat(scene, 3.8, 4.3, Math.PI, { standX: 4.6, standZ: 4.3 });
   addPlant(scene, 6.3, 4.3, 0.9);
   // --- Bathroom (south-west, partitioned): a tub, a toilet, a sink.
   // The partitions leave a 1 m gap at the north-east corner to walk in.
@@ -2013,6 +2278,7 @@ function buildSafehouse(scene) {
   for (const [dx, dz, ry] of [[-1.3, 1.6, Math.PI / 2], [1.3, 1.6, -Math.PI / 2]]) {
     const seat = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.08, 0.45), mat(0x6b4226, { roughness: 0.7 }));
     seat.position.set(dx, 0.45, dz); scene.add(seat);
+    registerSeat(scene, dx, dz, ry); // table chair, facing the save table
   }
   addWindow(scene, 3.9, 1.8, -1, -Math.PI / 2);
   addFloorLamp(scene, -3.2, 2);
@@ -2064,25 +2330,98 @@ function buildHospital(scene) {
   // enters the hospital lobby; the wing wall is split at the doorway
   // (see registerHomeColliders), so the door is the way through.
   addExitDoor(scene, { x: 2, z: 0.55, ry: 0, action: 'lobby', label: 'ENTER' });
+  // A real back door on the tower's north face, the second way into
+  // the same lobby: the lobby has its own BACK DOOR on its north wall,
+  // and leaving through it spawns the player out here at the back
+  // (see goToLobby), so the building reads correctly from outside and
+  // the player never has to exit through a wall. The tower wall is
+  // split at the doorway (see registerHomeColliders).
+  addExitDoor(scene, { x: 0, z: -11, ry: Math.PI, action: 'lobby', label: 'BACK DOOR' });
   hbox(scene, 3.4, 0.15, 1.2, 0xd8d8d8, 2, 3.4, 0.9, null, { roughness: 0.5 });
   // Red cross on the tower.
   hbox(scene, 1.6, 0.5, 0.1, 0xc0392b, 0, 13.5, -4.95, null, { roughness: 0.6 });
   hbox(scene, 0.5, 1.6, 0.1, 0xc0392b, 0, 13.5, -4.95, null, { roughness: 0.6 });
   const sign = textSprite('CITY HOSPITAL', '#f4f6f8', '#2a3a4a', 'Emergency - open 24 hours');
   sign.scale.set(6, 1.5, 1); sign.position.set(0, 11, -4.6); scene.add(sign);
-  // An ambulance van parked by the entrance.
+  // An ambulance van parked by the entrance: a real ambulance, not a
+  // box. Shaped body with a sloped cab front and dark glass
+  // windshield, four wheels, side windows, rear doors with handles,
+  // a full red cross and AMBULANCE lettering on both sides, a red
+  // stripe along each side, and a roof light bar with red lights that
+  // flash while the player is at the hospital (see homeAnimateFrame).
+  // The footprint is unchanged (x -10.2 to -4.7, z 3.05 to 4.95), so
+  // the existing ambulance collider stays valid.
+  ambulanceLights = [];
   const van = new THREE.Group(); scene.add(van);
+  const glassMat = new THREE.MeshStandardMaterial({ color: 0x1a2a3a, roughness: 0.2, metalness: 0.6 });
   const vb = new THREE.Mesh(new THREE.BoxGeometry(4.4, 1.6, 1.9), mat(0xf4f6f8, { roughness: 0.4, metalness: 0.2 }));
   vb.position.set(-8, 1.0, 4); vb.castShadow = true; van.add(vb);
-  const vc = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.2, 1.8), mat(0xd8e2ea, { roughness: 0.3, metalness: 0.4 }));
-  vc.position.set(-5.4, 0.9, 4); van.add(vc);
-  hbox(scene, 1.0, 0.35, 0.06, 0xc0392b, -8, 1.1, 4.98, null, { roughness: 0.6 });
+  // Cab: a lower cab box, a sloped dark windshield leaning back to the
+  // roof, and a cab roof, so the front reads as a van cab, not a slab.
+  const vc = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.85, 1.8), mat(0xd8e2ea, { roughness: 0.3, metalness: 0.4 }));
+  vc.position.set(-5.4, 0.72, 4); van.add(vc);
+  const shield = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.85, 1.7), glassMat);
+  shield.position.set(-4.95, 1.4, 4); shield.rotation.z = 0.5; van.add(shield);
+  const cabRoof = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.12, 1.8), mat(0xf4f6f8, { roughness: 0.4, metalness: 0.2 }));
+  cabRoof.position.set(-5.5, 1.8, 4); van.add(cabRoof);
+  // Grille and headlights on the cab front.
+  const grille = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.25, 0.9), mat(0x2a2f36, { roughness: 0.5, metalness: 0.4 }));
+  grille.position.set(-4.72, 0.65, 4); van.add(grille);
+  for (const hz of [3.4, 4.6]) {
+    const hl = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.18, 0.3), new THREE.MeshStandardMaterial({ color: 0xfff2c0, emissive: 0xffe9a0, emissiveIntensity: 0.6, roughness: 0.3 }));
+    hl.position.set(-4.72, 0.65, hz); van.add(hl);
+  }
+  // Roof light bar: a dark base with two red lenses that flash in turn
+  // and a white lens between them.
+  const barBase = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.1, 0.5), mat(0x2a2f36, { roughness: 0.5 }));
+  barBase.position.set(-5.4, 1.92, 4); van.add(barBase);
+  for (const lx of [-5.75, -5.05]) {
+    const lensMat = new THREE.MeshStandardMaterial({ color: 0xc0392b, emissive: 0xff2020, emissiveIntensity: 0.15, roughness: 0.3 });
+    const lens = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.14, 0.44), lensMat);
+    lens.position.set(lx, 1.95, 4); van.add(lens);
+    ambulanceLights.push(lensMat);
+  }
+  const midLens = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.12, 0.4), new THREE.MeshStandardMaterial({ color: 0xf2f2f2, emissive: 0xffffff, emissiveIntensity: 0.25, roughness: 0.3 }));
+  midLens.position.set(-5.4, 1.94, 4); van.add(midLens);
+  // Both long sides: cab side windows, a red stripe along the side, a
+  // full red cross (vertical and horizontal bars), and AMBULANCE
+  // lettering on the body side.
+  for (const sz of [1, -1]) {
+    const zf = 4 + sz * 0.96;
+    const cabWin = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.4, 0.04), glassMat);
+    cabWin.position.set(-5.4, 0.95, zf); van.add(cabWin);
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(5.5, 0.18, 0.04), mat(0xc0392b, { roughness: 0.6 }));
+    stripe.position.set(-7.45, 0.72, zf); van.add(stripe);
+    const crossMat = new THREE.MeshStandardMaterial({ color: 0xc0392b, roughness: 0.6 });
+    const crossV = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.55, 0.04), crossMat);
+    crossV.position.set(-8.8, 1.3, zf); van.add(crossV);
+    const crossH = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.14, 0.04), crossMat);
+    crossH.position.set(-8.8, 1.3, zf); van.add(crossH);
+    const word = textSprite('AMBULANCE', '#f4f6f8', '#c0392b', '');
+    word.scale.set(2.2, 0.55, 1); word.position.set(-7.0, 1.3, 4 + sz * 1.02); van.add(word);
+  }
+  // Rear doors on the west end: two panels with a centre seam,
+  // handles, and small windows.
+  for (const dz of [-0.44, 0.44]) {
+    const door = new THREE.Mesh(new THREE.BoxGeometry(0.05, 1.35, 0.82), mat(0xe8ecef, { roughness: 0.4, metalness: 0.2 }));
+    door.position.set(-10.23, 0.95, 4 + dz); van.add(door);
+    const win = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.4, 0.5), glassMat);
+    win.position.set(-10.27, 1.35, 4 + dz); van.add(win);
+    const handle = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.05, 0.18), mat(0x2a2f36, { roughness: 0.4, metalness: 0.6 }));
+    handle.position.set(-10.27, 1.0, 4 + (dz > 0 ? 0.15 : -0.15)); van.add(handle);
+  }
+  const seam = new THREE.Mesh(new THREE.BoxGeometry(0.06, 1.35, 0.04), mat(0x2a2f36, { roughness: 0.5 }));
+  seam.position.set(-10.24, 0.95, 4); van.add(seam);
+  // Four wheels: two on each side (the old van had only the two on
+  // the south side).
   for (const wx of [-9.6, -6.4]) {
     hcyl(scene, 0.42, 0.42, 0.3, 0x111111, wx, 0.42, 5.0, null, { roughness: 0.9 });
+    hcyl(scene, 0.42, 0.42, 0.3, 0x111111, wx, 0.42, 3.0, null, { roughness: 0.9 });
   }
   addTree(scene, -12, -2); addTree(scene, 12, -4); addTree(scene, 10, 8);
   const bench = hbox(scene, 2.0, 0.08, 0.5, 0x6b4226, 8, 0.45, 6, null, { roughness: 0.8 });
   bench.position.y = 0.45;
+  registerSeat(scene, 8, 6, Math.PI, { w: 1.8, d: 0.6 }); // the bench by the entrance, facing the hospital
   lamp(scene, -6, 3.2, 6, 0xfff2c0, 0.7, 10);
   lamp(scene, 6, 3.2, 10, 0xfff2c0, 0.7, 10);
 }
@@ -2407,8 +2746,13 @@ function addStaff(scene, o) {
   // o.y stands the figure on a raised surface (the symposium stage):
   // the pedestrian update keeps his feet at baseY instead of the floor.
   const baseY = o.y || 0;
-  const p = makePedestrian({ x: o.x, z: o.z, speed: 0, heading: o.heading || 0, idle: true, look, coatColor: o.shirt, legColor: o.pants, skinColor: look.skin, baseY });
+  // sex, age and body ride through to the rigged build: a doctor
+  // built with sex 'm' gets a male rig and a nurse with 'f' a female
+  // rig (see pickModel), and an explicit age and body keep the figure
+  // at the standard 1.68 m instead of a random short or wide build.
+  const p = makePedestrian({ x: o.x, z: o.z, speed: 0, heading: o.heading || 0, idle: true, look, coatColor: o.shirt, legColor: o.pants, skinColor: look.skin, baseY, sex: o.sex, age: o.age, body: o.body });
   if (!p) return null;
+  if (o.sex) p.sexWanted = o.sex;
   p.group.position.set(o.x, baseY, o.z);
   p.phase = 0;
   // A standing staff figure must never be frustum-culled by a stale
@@ -2673,6 +3017,13 @@ function buildTerminalCarDoor(car) {
 // ready to step out. Called once when the front place opens.
 function seatTerminalFront() {
   if (!terminalFrontCar) return;
+  // A door left swinging from an earlier get-out on this same car must
+  // be shut before he sits down again: snap it closed, so no old door
+  // is left hanging open beside the new closed one.
+  if (terminalDoorSwing && terminalDoorSwing.group && terminalDoorSwing.group.parent === terminalFrontCar) {
+    try { terminalDoorSwing.group.rotation.y = 0; } catch (e) { /* ignore */ }
+    terminalDoorSwing = null;
+  }
   terminalFrontDoor = buildTerminalCarDoor(terminalFrontCar);
   const driver = getAvatar();
   try { if (driver.parent) driver.parent.remove(driver); } catch (e) { /* ignore */ }
@@ -2691,8 +3042,8 @@ function seatTerminalFront() {
   showHomeToast('You are parked in front of Grand Central. Click the car door, or Get out, to step outside.');
 }
 // Open the driver's door and step outside. The door swings open and
-// stays open; the player ends up standing beside the car, at full size,
-// in third person, facing the terminal building.
+// then shuts by itself; the player ends up standing beside the car, at
+// full size, in third person, facing the terminal building.
 function getOutOfTerminalCar() {
   if (!terminalSeated || !terminalFrontCar) return;
   terminalSeated = false;
@@ -2700,7 +3051,7 @@ function getOutOfTerminalCar() {
   // The key that stepped him out must not walk him on from the door:
   // he stands beside the car until he presses a key afresh.
   homeSuppressHeldKeys();
-  terminalDoorSwing = { group: terminalFrontDoor, t: 0 };
+  terminalDoorSwing = { group: terminalFrontDoor, t: 0, phase: 'open' };
   try {
     const driver = getAvatar();
     if (driver.parent === terminalFrontCar) { try { terminalFrontCar.remove(driver); } catch (e) { /* ignore */ } }
@@ -2734,12 +3085,33 @@ function updateTerminalSeatView() {
   homeCamera.rotation.order = 'YXZ';
   homeCamera.lookAt(pos.x, 1.0, pos.z);
 }
+// Swing the terminal car door after a get-out: it opens to about 66
+// degrees over half a second, holds open for a beat so he sees it,
+// then swings shut by itself over about 0.7 s and ends up fully closed
+// (rotation exactly 0), never left ajar. It runs on foot as well as
+// seated, so the door finishes closing even if he walks away.
 function updateTerminalDoorSwing(dt) {
   if (!terminalDoorSwing || !terminalDoorSwing.group) { terminalDoorSwing = null; return; }
-  terminalDoorSwing.t = Math.min(1, terminalDoorSwing.t + dt / 0.6);
-  const e = 1 - (1 - terminalDoorSwing.t) * (1 - terminalDoorSwing.t);
-  try { terminalDoorSwing.group.rotation.y = 1.15 * e; } catch (err) { /* ignore */ }
-  if (terminalDoorSwing.t >= 1) terminalDoorSwing = null;
+  const s = terminalDoorSwing;
+  if (s.phase === 'hold') {
+    s.t += dt;
+    if (s.t >= 0.8) { s.phase = 'close'; s.t = 0; }
+    return;
+  }
+  if (s.phase === 'close') {
+    s.t = Math.min(1, s.t + dt / 0.7);
+    const e = 1 - (1 - s.t) * (1 - s.t);
+    try { s.group.rotation.y = 1.15 * (1 - e); } catch (err) { /* ignore */ }
+    if (s.t >= 1) {
+      try { s.group.rotation.y = 0; } catch (err) { /* ignore */ }
+      terminalDoorSwing = null;
+    }
+    return;
+  }
+  s.t = Math.min(1, s.t + dt / 0.6);
+  const e = 1 - (1 - s.t) * (1 - s.t);
+  try { s.group.rotation.y = 1.15 * e; } catch (err) { /* ignore */ }
+  if (s.t >= 1) { s.phase = 'hold'; s.t = 0; }
 }
 // Buy the train ticket at the service desk: 0.1 ZAMA, charged from the
 // balance. In visit mode (not the prologue) no ticket is needed.
@@ -2778,6 +3150,9 @@ function buildTerminal(scene) {
       const leg = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.45, 0.7), mat(0x2a2118));
       leg.position.set(dx, 0.22, z); bench.add(leg);
     }
+    // One seat per bench: the north bench faces south into the hall,
+    // the south bench faces north.
+    registerSeat(scene, 0, z, z < 0 ? 0 : Math.PI, { w: 3.6, d: 0.8 });
   }
   // Ticket machines along the east wall.
   for (let i = 0; i < 4; i++) {
@@ -2853,10 +3228,12 @@ function buildTerminal(scene) {
 function buildHotel(scene) {
   // A hotel suite, 10 wide, 7 deep, laid out room by room like the
   // reference: a bedroom area in the north-west, a living area in the
-  // north-east with a blue sofa and a TV, a desk in the south-east, and
-  // a bathroom in the south-west, with a low partition around the
-  // bathroom so the layout reads room by room. The bed sleeps (and
-  // saves), like the mansion.
+  // north-east with a blue sofa and a TV, a minibar fridge in the
+  // south-east, and a bathroom in the south-west, with a low partition
+  // around the bathroom so the layout reads room by room. The bed
+  // sleeps (and saves), like the mansion. The reception desk and the
+  // receptionist live in the hotel lobby, not in here (see buildLobby,
+  // lobbyFor 'hotel'): a reception desk does not belong in the bedroom.
   roomShell(scene, 10, 7, 3.2, 0x5a4632, 0xd8cfc0);
   // --- Bedroom area (north-west): a rug, the bed, two nightstands, a wardrobe.
   const bedRug = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.04, 3.6), mat(0x2e4a6b, { roughness: 1 }));
@@ -2874,13 +3251,8 @@ function buildHotel(scene) {
   addTV(scene, 1.8, 1.6, -3.35, 2.0, 'tv');
   addCeilingFan(scene, 1.8, -1.4);
   addPlant(scene, 4.5, -3.0, 0.9);
-  // --- Desk area (south-east): a desk with a chair, and a minibar fridge.
-  hbox(scene, 1.8, 0.08, 0.9, 0x4a3220, 3.6, 0.75, 1.6, null, { roughness: 0.6 });
-  for (const [dx, dz] of [[-0.8, -0.35], [0.8, -0.35], [-0.8, 0.35], [0.8, 0.35]]) {
-    hcyl(scene, 0.04, 0.04, 0.75, 0x2a2118, 3.6 + dx, 0.37, 1.6 + dz, null, { roughness: 0.6 });
-  }
-  const chair = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.08, 0.5), mat(0x6b4226, { roughness: 0.7 }));
-  chair.position.set(3.6, 0.45, 2.6); scene.add(chair);
+  // --- Minibar (south-east): a minibar fridge. The desk and chair
+  // that stood here moved to the hotel lobby with the receptionist.
   hbox(scene, 0.7, 1.1, 0.6, 0xd8d8d8, 4.6, 0.55, 2.8, null, { metalness: 0.5, roughness: 0.3 });
   // --- Bathroom (south-west, partitioned): a tub along the south wall,
   // a toilet and a sink. The partitions leave a 1 m gap to walk in.
@@ -2895,12 +3267,10 @@ function buildHotel(scene) {
   const sign = textSprite('HOTEL - YOUR SUITE', '#2a2118', '#ffd166', 'Room 412 - sleep here');
   sign.scale.set(3.4, 0.85, 1); sign.position.set(0, 2.7, -3.3); scene.add(sign);
   // The suite door: a real, visible, walkable exit on the east wall.
-  // It is locked and needs the hotel key, which is on the desk.
+  // It is locked and needs the hotel key, which is on the reception
+  // desk in the hotel lobby - check in there first, then come in.
+  // (The receptionist stands behind that lobby desk, not in here.)
   addExitDoor(scene, { x: 4.9, z: 0, ry: -Math.PI / 2, keyId: 'hotel', keyLabel: 'hotel key', label: 'EXIT - SUITE DOOR' });
-  addRoomKey(scene, 3.6, 1.6, 'hotel', 'hotel key');
-  // The receptionist, by the desk, facing the door. Clear of the key
-  // on the desk and of the suite door itself.
-  addStaff(scene, { x: 2.2, z: 1.8, heading: 0, label: 'Receptionist', uniform: 'staff', shirt: 0x2a2a4a, pants: 0x1a1a1a, line: 'Your suite is ready, sir. Room 412 - sleep well, the city needs you rested.' });
 }
 function buildAirport(scene) {
   // JFK terminal exterior: a long white modern terminal with a glass
@@ -3254,6 +3624,10 @@ function buildSymposiumAudience(scene) {
       } catch (e) { /* the pose already put them close enough */ }
       scene.add(p.group);
       symposiumAudience.push(p);
+      // The seat is taken now: the player can sit in the empty seats
+      // only, never on top of an audience member.
+      const taken = homeSeats.find(s => s.x === sx && s.z === sz);
+      if (taken) taken.occupied = true;
       built++;
     }
   }
@@ -3319,6 +3693,9 @@ function buildSymposium(scene) {
     seat.position.set(cx, 1.45, -6.0); scene.add(seat);
     const back = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.65, 0.08), mat(0x6a2a2a, { roughness: 0.9 }));
     back.position.set(cx, 1.78, -6.22); scene.add(back);
+    // A stage chair: on the stage (y 1.06), facing the house, and
+    // standing up puts the player on the floor in front of the stage.
+    registerSeat(scene, cx, -6.0, 0, { w: 0.6, d: 0.6, y: 1.06, standX: cx, standZ: -3.4 });
   }
   const wtable = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.05, 0.5), mat(0x4a3220, { roughness: 0.6 }));
   wtable.position.set(2.6, 1.45, -6.0); scene.add(wtable);
@@ -3340,6 +3717,10 @@ function buildSymposium(scene) {
     back.position.set(cx, 0.74, rz + 0.28); scene.add(back);
     const base = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.42, 0.45), mat(0x2a2a2a, { roughness: 0.9 }));
     base.position.set(cx, 0.21, rz); scene.add(base);
+    // An audience seat, facing the stage. Seats with an audience
+    // member in them are marked occupied by buildSymposiumAudience,
+    // so the player can only sit in the empty ones.
+    registerSeat(scene, cx, rz, Math.PI, { w: 0.6, d: 0.6 });
   }
   // Seat the audience now, or when the crowd models finish loading.
   buildSymposiumAudience(scene);
@@ -3451,6 +3832,10 @@ function buildPoliceStation(scene) {
     const bench = roundedBox(0.6, 0.45, 3, 0.05, mat(0x6b4226, { roughness: 0.7 }));
     bench.position.set(bx, 0.45, 0); bench.castShadow = true; scene.add(bench);
   }
+  // One seat per bench: each faces into the room, and standing up
+  // puts the player in front of the bench (behind it is the wall).
+  registerSeat(scene, -8.2, 0, Math.PI / 2, { w: 0.8, d: 2.8, stand: 'front' });
+  registerSeat(scene, 8.2, 0, -Math.PI / 2, { w: 0.8, d: 2.8, stand: 'front' });
   // A barred cell in the north-east corner: a frame, vertical steel
   // bars, a bench inside, a small barred window.
   const cellFrame = new THREE.Mesh(new THREE.BoxGeometry(3.4, 2.6, 0.1), mat(0x3a3a3a, { metalness: 0.6, roughness: 0.4 }));
@@ -3804,7 +4189,8 @@ const LOBBY_CONFIG = {
   airport: { sign: 'JFK - TERMINAL 4', sub: 'Departures - flights out', wall: 0x9fc4e8, floor: 0x8a8a86 },
   carpark: { sign: 'CAR PARK OFFICE', sub: 'Parking - 2 ZAMA an hour', wall: 0x8a8a82, floor: 0x3a3d40 },
   marketstreet: { sign: 'CORNER SHOP', sub: 'Fresh goods - browse the shelves', wall: 0xd8b078, floor: 0x6b4226 },
-  fillingstation: { sign: 'FILLING STATION KIOSK', sub: 'Snacks, oil and air - pay at the counter', wall: 0xd8b078, floor: 0x3a3d40 }
+  fillingstation: { sign: 'FILLING STATION KIOSK', sub: 'Snacks, oil and air - pay at the counter', wall: 0xd8b078, floor: 0x3a3d40 },
+  hotel: { sign: 'HOTEL', sub: 'Reception - Room 412, check in at the desk', wall: 0xc8b088, floor: 0x6b5a42 }
 };
 function buildLobby(scene, lobbyFor) {
   const cfg = LOBBY_CONFIG[lobbyFor] || LOBBY_CONFIG.hospital;
@@ -3815,6 +4201,7 @@ function buildLobby(scene, lobbyFor) {
   for (const cx of [-2.5, 2.5]) {
     hbox(scene, 0.6, 0.08, 0.6, 0x2e6fb0, cx, 0.45, 0.5, null, { roughness: 0.8 });
     hbox(scene, 0.6, 0.6, 0.08, 0x2e6fb0, cx, 0.75, 0.8, null, { roughness: 0.8 });
+    registerSeat(scene, cx, 0.5, Math.PI); // waiting chair, facing the desk
   }
   const sign = textSprite(cfg.sign, '#f4f6f8', '#2a3a4a', cfg.sub);
   sign.scale.set(5, 1.25, 1); sign.position.set(0, 2.4, -3.4); scene.add(sign);
@@ -3823,8 +4210,8 @@ function buildLobby(scene, lobbyFor) {
   // (tap him for treatment, 10 ZAMA) and a nurse; every other lobby
   // has its desk staffer. They stand clear of the EXIT door.
   if (lobbyFor === 'hospital') {
-    addStaff(scene, { x: 2.3, z: -2.9, heading: 0, label: 'Doctor', action: 'doctor', voice: 'doctor', uniform: 'doctor', shirt: 0xf2f2f2, pants: 0x2a2a3a });
-    addStaff(scene, { x: -2.3, z: -2.9, heading: 0, label: 'Nurse', voice: 'nurse', uniform: 'nurse', shirt: 0x2e7a8a, pants: 0x2e7a8a, line: 'Emergency is open 24 hours. The doctor can treat you - 10 ZAMA, paid at the desk.' });
+    addStaff(scene, { x: 2.3, z: -2.9, heading: 0, label: 'Doctor', action: 'doctor', voice: 'doctor', uniform: 'doctor', shirt: 0xf2f2f2, pants: 0x2a2a3a, sex: 'm', age: '30s', body: { height: 1, width: 1 } });
+    addStaff(scene, { x: -2.3, z: -2.9, heading: 0, label: 'Nurse', voice: 'nurse', uniform: 'nurse', shirt: 0x2e7a8a, pants: 0x2e7a8a, sex: 'f', age: '30s', body: { height: 1, width: 1 }, line: 'Emergency is open 24 hours. The doctor can treat you - 10 ZAMA, paid at the desk.' });
   } else if (lobbyFor === 'industry') {
     addStaff(scene, { x: 2.3, z: -2.9, heading: 0, label: 'Plant clerk', uniform: 'staff', shirt: 0x2a4a6b, pants: 0x2a2a2a, line: 'Sign in here, please. Authorised personnel only past the desk.' });
   } else if (lobbyFor === 'airport') {
@@ -3835,9 +4222,28 @@ function buildLobby(scene, lobbyFor) {
     addStaff(scene, { x: 2.3, z: -2.9, heading: 0, label: 'Shopkeeper', uniform: 'vendor', shirt: 0x7a5a3a, pants: 0x3a2a1a, line: 'Fresh goods in today. Browse the shelves, friend.' });
   } else if (lobbyFor === 'fillingstation') {
     addStaff(scene, { x: 2.3, z: -2.9, heading: 0, label: 'Salesperson', uniform: 'staff', shirt: 0xc0392b, pants: 0x2a2a2a, line: 'Full tank is 0.5 ZAMA, any level. Tap the Fill tank button and I will sort you out.' });
+  } else if (lobbyFor === 'hotel') {
+    // The hotel receptionist, behind the desk where she belongs - not
+    // in the bedroom. She hands the room over; the key is on the desk.
+    addStaff(scene, { x: 2.3, z: -2.9, heading: 0, label: 'Receptionist', uniform: 'staff', shirt: 0x2a2a4a, pants: 0x1a1a1a, line: 'Your suite is ready, sir. Room 412 - sleep well, the city needs you rested.' });
   }
   // The way back out: a real EXIT door on the south wall, back to the grounds.
   addExitDoor(scene, { x: 0, z: 3.4, ry: Math.PI, label: 'EXIT', action: 'leave' });
+  // Hotel only: the SUITE door on the east wall, into Room 412. It is
+  // locked and needs the hotel key, which is on the reception desk in
+  // this lobby: check in first, then go to the room.
+  if (lobbyFor === 'hotel') {
+    addExitDoor(scene, { x: 4.4, z: 0, ry: -Math.PI / 2, keyId: 'hotel', keyLabel: 'hotel key', action: 'suite', label: 'SUITE - ROOM 412' });
+    addRoomKey(scene, 0, -2.0, 'hotel', 'hotel key');
+  }
+  // Hospital only: a second, real BACK DOOR on the north wall, over
+  // the reception desk. Walking up to it leaves through the back of
+  // the hospital grounds (see goToLobby) instead of through a wall:
+  // the lobby used to have only the south EXIT door, so a player who
+  // walked north out of the lobby exited through the wall.
+  if (lobbyFor === 'hospital') {
+    addExitDoor(scene, { x: 0, z: -3.4, ry: 0, label: 'BACK DOOR', action: 'leave', back: true });
+  }
 }
 // A filling station forecourt: a canopy over two pumps, a kiosk with a
 // real door, a price sign, and a marked parking bay. The player drives
@@ -3921,7 +4327,11 @@ function registerHomeColliders(kind) {
     B(-0.7, 2.23, 2.68, 2.98); // kitchen counter + fridge
     B(-0.8, 1.1, 0.8, 2.1); // save table (the spawn stands on its south edge and can walk out; the table is clicked to save)
   } else if (kind === 'hospital') {
-    B(-5.0, -11.0, 5.0, -5.0); // main tower
+    // Main tower, split at the back door (gap x -0.72 to 0.72, the
+    // same 1.44 m gap as the front wing door), so the back door is the
+    // way through the north face.
+    B(-5.0, -11.0, -0.72, -5.0); // main tower, west of the back door
+    B(0.72, -11.0, 5.0, -5.0); // main tower, east of the back door
     B(-6.8, -6.8, -3.2, -3.2); // rounded corner cylinder (square approx)
     // Lower wing, split at the entrance door (gap x 1.28-2.72).
     B(-4.0, -4.5, 1.28, 0.5);
@@ -3964,7 +4374,7 @@ function registerHomeColliders(kind) {
     B(-2.33, 0.8, -0.48, 5.2); // the player's parked sedan
     B(7.08, 5.8, 8.93, 10.2); // parked car 1
     B(11.08, 3.8, 12.93, 8.2); // parked car 2
-  } else if (kind === 'hotel') {
+  } else if (kind === 'hotelSuite') {
     B(-5.0, 1.14, -3.0, 1.26); // bathroom partition 1
     B(-2.06, 1.2, -1.94, 3.5); // bathroom partition 2
     B(-3.9, -3.3, -1.7, -0.3); // bed
@@ -3972,7 +4382,6 @@ function registerHomeColliders(kind) {
     B(-1.68, -3.03, -1.12, -2.58); // nightstand 1
     B(-4.48, -3.03, -3.92, -2.58); // nightstand 2
     B(0.6, -1.18, 3.0, 0.07); // sofa
-    B(2.7, 1.15, 4.5, 2.05); // desk
     B(4.25, 2.5, 4.95, 3.1); // minibar fridge
     B(-4.4, 2.58, -2.6, 3.43); // bathtub
     B(-4.83, 1.45, -4.38, 2.15); // toilet
@@ -4045,7 +4454,9 @@ function registerHomeColliders(kind) {
     B(-7.65, -1.0, -6.75, 2.0); // west stall counter
     B(-5.53, -12.2, -3.68, -7.8); // red car
     B(3.68, 7.8, 5.53, 12.2); // blue car
-  } else if (kind === 'lobby') {
+  } else if (kind === 'lobby' || kind === 'hotel') {
+    // The hotel lobby is a lobby too (kind 'hotel'): same reception
+    // desk and waiting chairs, same solid colliders.
     B(-1.5, -3.3, 1.5, -2.5); // reception desk
     B(-2.8, 0.2, -2.2, 0.8); // chair 1
     B(2.2, 0.2, 2.8, 0.8); // chair 2
@@ -4060,6 +4471,9 @@ export function enterPlace(kind, onLeave, options) {
   homeKind = kind; homeOnLeave = onLeave || null;
   homeScene = new THREE.Scene();
   homeTargets = [];
+  homeSeats = [];
+  homeSeated = null;
+  seatPromptOn = false;
   homeDoors = [];
   homeRoomKeys = [];
   homeFans = [];
@@ -4081,7 +4495,7 @@ export function enterPlace(kind, onLeave, options) {
   terminalFrontOnFoot = kind === 'terminalFront' && !!opts.onFoot;
   if (kind === 'terminalFront' && homePrologue && !opts.onFoot) terminalTicket = false;
   hideTerminalGetOutButton();
-  const isRoom = kind === 'mansion' || kind === 'safehouse' || kind === 'terminal' || kind === 'hotel' || kind === 'windtunnel' || kind === 'symposium' || kind === 'policestation' || kind === 'navybarracks' || kind === 'sensorvault' || kind === 'lobby';
+  const isRoom = kind === 'mansion' || kind === 'safehouse' || kind === 'terminal' || kind === 'hotel' || kind === 'hotelSuite' || kind === 'windtunnel' || kind === 'symposium' || kind === 'policestation' || kind === 'navybarracks' || kind === 'sensorvault' || kind === 'lobby';
   if (isRoom) {
     homeScene.background = new THREE.Color(0x0a0d10);
     homeScene.fog = new THREE.FogExp2(0x0a0d10, 0.02);
@@ -4096,7 +4510,8 @@ export function enterPlace(kind, onLeave, options) {
   else if (kind === 'industry') { buildIndustry(homeScene); homeBounds = { x: [-16, 16], z: [-12, 16] }; homeStart = { x: 0, y: 1.7, z: 12, yaw: 0 }; }
   else if (kind === 'terminal') { buildTerminal(homeScene); homeBounds = { x: [-11, 11], z: [-9.5, 14] }; homeStart = { x: 0, y: 1.7, z: 12, yaw: 0 }; }
   else if (kind === 'terminalFront') { buildTerminalFront(homeScene); homeBounds = { x: [-14, 14], z: [-9.5, 14] }; homeStart = { x: 0.4, y: 1.7, z: 3, yaw: 0 }; }
-  else if (kind === 'hotel') { buildHotel(homeScene); homeBounds = { x: [-4.4, 4.4], z: [-2.9, 2.9] }; homeStart = { x: 0, y: 1.7, z: 2.5, yaw: 0 }; }
+  else if (kind === 'hotel') { buildLobby(homeScene, 'hotel'); homeBounds = { x: [-3.9, 3.9], z: [-2.9, 2.9] }; homeStart = { x: 0, y: 1.7, z: 0.5, yaw: 0 }; }
+  else if (kind === 'hotelSuite') { buildHotel(homeScene); homeBounds = { x: [-4.4, 4.4], z: [-2.9, 2.9] }; homeStart = { x: 0, y: 1.7, z: 2.5, yaw: 0 }; }
   else if (kind === 'airport') { buildAirport(homeScene); homeBounds = { x: [-20, 20], z: [-16, 20] }; homeStart = { x: 0, y: 1.7, z: 14, yaw: 0 }; }
   else if (kind === 'carpark') { buildCarpark(homeScene); homeBounds = { x: [-18, 18], z: [-14, 18] }; homeStart = { x: 0, y: 1.7, z: 14, yaw: 0 }; }
   else if (kind === 'windtunnel') { buildWindtunnel(homeScene); homeBounds = { x: [-8.4, 8.4], z: [-5.4, 5.4] }; homeStart = { x: 0, y: 1.7, z: 4.5, yaw: 0 }; }
@@ -4153,7 +4568,8 @@ export function enterPlace(kind, onLeave, options) {
     industry: 'Industrial Area - the water treatment plant. Look around, then head back to the map.',
     terminal: homePrologue ? 'Grand Central. Buy your ticket at the service desk near the entrance (0.1 ZAMA), then board the 4 train on Platform 4.' : 'Train Terminal - Grand Central. The 4 train is on Platform 4. Look around, then head back to the map.',
     terminalFront: homePrologue ? 'Grand Central. You are parked in front of the terminal. Get out of the car and walk to the glass doors.' : 'Train Terminal - Grand Central. You are parked in front.',
-    hotel: 'Hotel - your suite. Click the bed to sleep.',
+    hotel: 'Hotel - reception. Check in at the desk, then enter your suite.',
+    hotelSuite: 'Hotel - your suite. Click the bed to sleep.',
     airport: 'Airport - JFK Terminal 4. Look around, then head back to the map.',
     carpark: 'Car Park - rows of parked cars. Look around, then head back to the map.',
     windtunnel: 'Wind Tunnel Lab - the long wooden tunnel. Run it at the control panel by the test section. The phone booth on the wall gives the next mission.',
@@ -4192,6 +4608,7 @@ export function leavePlace() {
   if (homeRaf) { try { cancelAnimationFrame(homeRaf); } catch (e) { /* ignore */ } homeRaf = 0; }
   try { disposeScene(homeScene); } catch (e) { /* ignore */ }
   homeScene = null; homeCamera = null; homeTargets = [];
+  homeSeats = []; homeSeated = null; seatPromptOn = false; ambulanceLights = [];
   homeDoors = []; homeRoomKeys = []; homeFans = []; currentBedPos = null;
   tunnelFan = null; tunnelGaugeNeedle = null; tunnelGaugeCanvas = null; tunnelGaugeTex = null;
   tunnelRunning = false; tunnelRunT = 0; tunnelDone = false;
@@ -4259,10 +4676,10 @@ function homeAnimateFrame() {
       a.visible = true;
     } catch (e) { /* ignore */ }
     // Bedside camera: from the foot/side of the bed, close enough to
-    // see him clearly, looking at the bed.
-    const bx = currentBedPos.x, bz = currentBedPos.z;
-    homeCamera.position.set(bx + 2.2, 1.6, bz + 2.6);
-    homeCamera.lookAt(bx, 0.7, bz);
+    // see him clearly, looking at him lying there.
+    const s = sleepSpot();
+    homeCamera.position.set(s.x + 2.2, 1.6, s.z + 2.6);
+    homeCamera.lookAt(s.x, 0.75, s.z - 0.6);
     if (!sleepRestDone && sleepT > 4) {
       sleepRestDone = true;
       saveHomeGame(homeKind);
@@ -4275,20 +4692,20 @@ function homeAnimateFrame() {
   // watches from the bedside, so the player sees himself waking up.
   // Movement is paused; "Stand up" is the way out.
   if (prologueInBed && homeKind === 'mansion' && currentBedPos && homeCamera) {
+    const s = sleepSpot();
     try {
       const a = getAvatar();
       if (a.parent !== homeScene) { try { homeScene.add(a); } catch (e) { /* ignore */ } }
       a.visible = true;
       setAvatarPose('lie');
-      a.position.set(currentBedPos.x, 0.62, currentBedPos.z - 0.4);
+      a.position.set(s.x, s.y, s.z);
       // Keep the lie rotation: setAvatarPose('lie') turns the group
       // -90 deg on X so the head points north. Resetting the rotation
       // to (0,0,0) here would stand the avatar upright ON the bed.
       a.rotation.set(-Math.PI / 2, 0, 0);
     } catch (e) { /* ignore */ }
-    const bx = currentBedPos.x, bz = currentBedPos.z;
-    homeCamera.position.set(bx + 2.2, 1.6, bz + 2.6);
-    homeCamera.lookAt(bx, 0.7, bz);
+    homeCamera.position.set(s.x + 2.2, 1.6, s.z + 2.6);
+    homeCamera.lookAt(s.x, 0.75, s.z - 0.6);
     renderer.render(homeScene, homeCamera);
     updatePrologueButtons();
     return;
@@ -4325,6 +4742,28 @@ function homeAnimateFrame() {
     updateTerminalSeatView();
     updateTerminalDoorSwing(dt);
     renderer.render(homeScene, homeCamera);
+    return;
+  }
+  // Sitting on a chair (see registerSeat): the avatar sits on the seat
+  // and the camera watches from in front, so the player sees himself
+  // sitting, the same as the prologue couch. Movement is paused;
+  // "Stand up" (or E) is the way out, and the seat's own collider is
+  // never resolved against while he sits.
+  if (homeSeated && homeCamera) {
+    const s = homeSeated;
+    try {
+      const a = getAvatar();
+      if (a.parent !== homeScene) { try { homeScene.add(a); } catch (e) { /* ignore */ } }
+      a.visible = true;
+      setAvatarPose('sit');
+      a.position.set(s.x, s.y || 0, s.z);
+      a.rotation.set(0, s.ry, 0);
+    } catch (e) { /* ignore */ }
+    const fx = Math.sin(s.ry), fz = Math.cos(s.ry);
+    homeCamera.position.set(s.x + fx * 1.6, (s.y || 0) + 1.5, s.z + fz * 1.6);
+    homeCamera.lookAt(s.x, (s.y || 0) + 0.85, s.z);
+    renderer.render(homeScene, homeCamera);
+    updatePrologueButtons();
     return;
   }
   // In third-person the camera was left behind the avatar last frame;
@@ -4375,6 +4814,14 @@ function homeAnimateFrame() {
   // The ceiling fans turn slowly.
   for (const f of homeFans) {
     try { f.rotation.y += dt * 1.5; } catch (e) { /* ignore */ }
+  }
+  // The ambulance roof lights flash in turn while the player is at
+  // the hospital: one red lens bright while the other is dim.
+  if (homeKind === 'hospital' && ambulanceLights.length) {
+    const on = Math.floor(t * 2.5) % 2 === 0;
+    for (let i = 0; i < ambulanceLights.length; i++) {
+      try { ambulanceLights[i].emissiveIntensity = (i % 2 === 0) === on ? 2.2 : 0.15; } catch (e) { /* ignore */ }
+    }
   }
   // Room keys bob gently, so they catch the eye.
   for (const k of homeRoomKeys) {
@@ -4454,6 +4901,8 @@ function homeAnimateFrame() {
         d.open = Math.min(1, d.open + dt * 3);
         if (d.open > 0.6) {
           if (d.action === 'lobby') { goToLobby(homeKind, d); return; }
+          if (d.action === 'suite') { goToHotelSuite(d); return; }
+          if (d.back) lobbyBackExit = true; // out through the lobby back door: spawn at the back
           if (homePrologue && homeKind === 'mansion' && homeCallDone) goToTerminal();
           else leavePlace();
           return;
@@ -4637,12 +5086,23 @@ function homeHandleTap(clientX, clientY) {
     // key first; the key is inside the room. In the prologue the phone
     // comes first: the player cannot leave before answering the call.
     // An entrance door (action 'lobby') opens into the building's lobby.
+    // A hotel SUITE door (action 'suite') opens into Room 412.
     const door = hit.object.userData.doorRef;
     if (door && door.action === 'lobby') {
       goToLobby(homeKind, door);
       // Never fail silently: if the lobby did not open (the banner
       // already named the error), tell the player what to do instead.
       if (homeKind !== 'lobby') showHomeToast('Walk to the door to enter.');
+      return;
+    }
+    if (door && door.action === 'suite') {
+      // Clicking the hotel SUITE door: a locked door needs its key
+      // first (the key is on the reception desk in this lobby).
+      if (door.keyId && !hasKey(door.keyId)) {
+        showHomeToast('Locked - needs the ' + door.keyLabel + '. It is in this room.');
+        return;
+      }
+      goToHotelSuite(door);
       return;
     }
     if (homePrologue && homeKind === 'mansion' && !homeCallDone) {
@@ -4653,6 +5113,7 @@ function homeHandleTap(clientX, clientY) {
       showHomeToast('Locked - needs the ' + door.keyLabel + '. It is in this room.');
       return;
     }
+    if (door && door.back) lobbyBackExit = true; // out through the lobby back door: spawn at the back
     if (homePrologue && homeKind === 'mansion' && homeCallDone) goToTerminal();
     else leavePlace();
     return;
@@ -4709,7 +5170,7 @@ function homeHandleTap(clientX, clientY) {
     // In the prologue the player is already in bed; the bed is not a
     // sleep spot then, it is where he wakes up. Stand up instead.
     if (homePrologue && homeKind === 'mansion' && !homeCallDone) { showHomeToast('You are in bed. Stand up - the phone is ringing.'); return; }
-    if (homeKind === 'mansion' || homeKind === 'hotel') doSleep();
+    if (homeKind === 'mansion' || homeKind === 'hotelSuite') doSleep();
     else if (homeKind === 'safehouse') doSave();
     else showHomeToast('A bed. Not yours to sleep in here.');
   } else if (action === 'save') doSave();
@@ -4719,6 +5180,17 @@ function homeHandleTap(clientX, clientY) {
     // next to the phone. Otherwise it is just a couch.
     if (homePrologue && homeKind === 'mansion' && !homeCallDone && !prologueSeated) sitOnCouch();
     else showHomeToast('Soft. You could nap here - but the city needs you.');
+  }
+  else if (action === 'seat') {
+    // A chair or bench: tap it to sit down, but only from up close,
+    // so a tap from across the room does not teleport the player.
+    const seat = hit.object.userData.seatRef;
+    if (!seat) return;
+    if (seat.occupied) { showHomeToast('That seat is taken.'); return; }
+    const pp = getPlayerPos() || { x: homeCamera.position.x, z: homeCamera.position.z };
+    const dx = pp.x - seat.x, dz = pp.z - seat.z;
+    if (dx * dx + dz * dz > 2.5 * 2.5) { showHomeToast('Walk up to the chair first.'); return; }
+    sitOnSeat(seat);
   }
   else if (action === 'info') showHomeToast(homeKind === 'hospital' ? 'City Hospital - the tower from the photo. Emergency is open 24 hours.' : 'Water treatment plant - the industrial line feeds this place.');
   // Stamp the tap as handled NOW, after any scene change this tap
@@ -4831,6 +5303,12 @@ addEventListener('keydown', (e) => {
   // first (the key is then suppressed, so he stands beside the car
   // until he presses it afresh).
   if (terminalSeated && (k === 'w' || k === 'a' || k === 's' || k === 'd' || k === 'e')) getOutOfTerminalCar();
+  // E sits down on a nearby chair, or stands up from one. The Sit
+  // down button does the same for touch.
+  if (k === 'e' && !e.repeat) {
+    if (homeSeated) standUp();
+    else { const s = nearestHomeSeat(1.8); if (s) sitOnSeat(s); }
+  }
   if (k === 'r') homeResetView();
 });
 addEventListener('keyup', (e) => {
