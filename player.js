@@ -231,6 +231,7 @@ function buildFallbackAvatar() {
   }
   // A soft blob shadow under the feet so the avatar reads on the ground.
   const shadow = new THREE.Mesh(new THREE.CircleGeometry(0.42, 20), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.28, depthWrite: false }));
+  shadow.name = 'groundShadow';
   shadow.rotation.x = -Math.PI / 2; shadow.position.y = 0.02; g.add(shadow);
   g.traverse(o => { o.userData.keepAlive = true; });
   // Scale the whole fallback to the player's height (1.68 m, 5 feet 6
@@ -758,6 +759,7 @@ async function loadPlayerRig() {
     }
     // A soft blob shadow under the feet, like the fallback had.
     const shadow = new THREE.Mesh(new THREE.CircleGeometry(0.42, 20), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.28, depthWrite: false }));
+    shadow.name = 'groundShadow';
     shadow.rotation.x = -Math.PI / 2; shadow.position.y = 0.02; shadow.userData.keepAlive = true; rig.add(shadow);
     // Cap, if the cap accessory is equipped: on top of the head.
     // headTop stays PLAYER_HEIGHT: the hair bounding box is measured
@@ -989,6 +991,57 @@ export function detachAvatar() {
   if (avatar && avatar.parent) { try { avatar.parent.remove(avatar); } catch (e) { /* ignore */ } }
   avatarScene = null;
 }
+// Lie the rigged player flat on his back: settle the mixer into the
+// Idle clip's natural standing pose (legs straight, arms at the sides),
+// then freeze it. The bind pose is mid-stride and the Walk clip freezes
+// mid-stride too, so lying from either leaves a foot or a hand sticking
+// up out of the bed. The Idle pose has none of that. The arms are then
+// angled down a touch (UpperArm local X -28, measured in Node) so the
+// forearms rest on the mattress beside the body instead of floating at
+// shoulder height. The sneakers are re-seated on the feet after the
+// pose moves them.
+function riggedLiePose() {
+  if (!avatarBones || !avatarRestQuats) return;
+  try {
+    if (avatarMixer && avatarIdleAction) {
+      avatarIdleAction.reset().play();
+      avatarMixer.update(0.5);
+      // Do NOT stop the Idle action here: stopping it deactivates it
+      // and restores the bones to their original (mid-stride bind)
+      // values, undoing the settle. The mixer is not updated while
+      // lying (updateAvatarWalk only runs in the stand pose), so the
+      // Idle pose stays frozen exactly as settled.
+      // The Idle clip holds no root travel, but pin the root back to its
+      // rest spot in x/z anyway, so the body cannot drift off the bed.
+      if (avatarRootBone && avatarRootRest) {
+        avatarRootBone.position.x = avatarRootRest.x;
+        avatarRootBone.position.z = avatarRootRest.z;
+      }
+    } else {
+      restoreRiggedBones();
+    }
+  } catch (e) { restoreRiggedBones(); }
+  const deg = THREE.MathUtils.degToRad;
+  const delta = (name, d) => {
+    const bone = avatarBones.get(name);
+    if (!bone) return;
+    const dq = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), deg(d));
+    bone.quaternion.multiply(dq);
+  };
+  delta('UpperArmL', -28); delta('UpperArmR', -28);
+  updateSneakers();
+}
+
+// The soft blob shadow under the feet: it stands upright at the feet
+// when the group lies down, so hide it while lying and show it again
+// when the player stands or sits.
+function setGroundShadowVisible(v) {
+  try {
+    const a = getAvatar();
+    a.traverse(o => { if (o.isMesh && o.name === 'groundShadow') o.visible = v; });
+  } catch (e) { /* ignore */ }
+}
+
 // Pose the avatar: 'stand' (limbs neutral), 'lie' (flat on the back,
 // whole group rotated so the head points to -z), 'sit' (thighs forward,
 // shins down, hands forward as if on a wheel). Walk swing is applied by
@@ -1006,10 +1059,13 @@ export function setAvatarPose(pose) {
       // to -z. The group's origin is at the feet, so place it at the
       // foot of the bed and the head lands on the pillow.
       a.rotation.x = -Math.PI / 2;
+      riggedLiePose();
+      setGroundShadowVisible(false);
     } else if (pose === 'sit') {
       riggedSitPose();
       // The sit pose moves the feet, so re-seat the sneakers on them.
       updateSneakers();
+      setGroundShadowVisible(true);
     } else {
       // Stand: bones back to rest, then the Idle clip holds a natural
       // standing pose (never the bind T-pose). updateAvatarWalk swaps
@@ -1018,6 +1074,7 @@ export function setAvatarPose(pose) {
       try {
         if (avatarIdleAction) { avatarIdleAction.play(); avatarMoveAction = 'idle'; }
       } catch (e) { /* ignore */ }
+      setGroundShadowVisible(true);
     }
     return;
   }
@@ -1036,6 +1093,7 @@ export function setAvatarPose(pose) {
     // the bed and the head lands on the pillow.
     a.rotation.x = -Math.PI / 2;
     p.headGroup.rotation.x = 0.15;
+    setGroundShadowVisible(false);
   } else if (pose === 'sit') {
     // Seated in a car: thighs forward (horizontal), shins down, arms
     // forward to the wheel.
@@ -1044,6 +1102,7 @@ export function setAvatarPose(pose) {
     p.armL.shoulder.rotation.x = -0.75; p.armL.elbow.rotation.x = -0.4;
     p.armR.shoulder.rotation.x = -0.75; p.armR.elbow.rotation.x = -0.4;
   }
+  if (pose !== 'lie') setGroundShadowVisible(true);
 }
 // Keep the white sneakers on the feet: each sneaker is a child of the
 // rig, so it does not follow the Walk animation by itself. After the
@@ -1621,6 +1680,44 @@ function buildModelM4(color) {
   g.traverse(oo => { oo.userData.keepAlive = true; });
   return g;
 }
+// NYC licence plates: the game is set in New York, so every rebuilt
+// city car wears a New York plate (white, dark blue text, NEW YORK at
+// the top), like ABC-1234. The reference photos show different plates,
+// but those are only the realism reference for the car shapes.
+const NYC_PLATES = ['KJD-4821', 'MTR-7390', 'BXQ-1058', 'PLM-6624', 'RTZ-9183', 'HNK-3407', 'QWE-5561', 'ZXR-2289', 'VBN-7743', 'LKP-1905'];
+const plateTexCache = {};
+let sedanBuildCount = 0;
+function plateTexture(text) {
+  if (plateTexCache[text]) return plateTexCache[text];
+  const c = document.createElement('canvas'); c.width = 256; c.height = 64;
+  const x = c.getContext('2d');
+  x.fillStyle = '#f4f6f8'; x.fillRect(0, 0, 256, 64);
+  x.strokeStyle = '#1c3f7c'; x.lineWidth = 5; x.strokeRect(3, 3, 250, 58);
+  x.fillStyle = '#1c3f7c'; x.textAlign = 'center'; x.font = 'bold 15px Arial';
+  x.fillText('NEW YORK', 128, 19);
+  x.font = 'bold 31px Arial';
+  x.fillText(text, 128, 51);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  plateTexCache[text] = t;
+  return t;
+}
+function nextNycPlate() {
+  const p = NYC_PLATES[sedanBuildCount % NYC_PLATES.length];
+  sedanBuildCount++;
+  return p;
+}
+// Front style of a rebuilt car, from the reference photos: the blue
+// car has a BMW kidney grille with round headlights, the white car has
+// a sharp angular grille with slim headlights. Blue paint gets the
+// kidney look, light paint gets the sharp look, other colours alternate
+// so a street shows both styles. opts.variant can force 'kidney' or
+// 'sharp' for one car.
+function sedanVariant(colorHex) {
+  const r = (colorHex >> 16) & 255, g = (colorHex >> 8) & 255, b = colorHex & 255;
+  if (b > r + 20 && b > g) return 'kidney';
+  if (r > 200 && g > 200 && b > 200) return 'sharp';
+  return (sedanBuildCount % 2 === 0) ? 'kidney' : 'sharp';
+}
 export function buildCar(colorHex, opts) {
   const o = opts || {};
   const type = o.type || 'sedan';
@@ -1656,16 +1753,28 @@ export function buildCar(colorHex, opts) {
     ? { len: 3.9, wid: 1.8, bodyH: 0.55, bodyY: 0.55, cabLen: 2.3, cabY: 1.05, cabH: 0.48, cabZ: -0.15, wheelR: 0.33 }
     : { len: 4.4, wid: 1.85, bodyH: 0.55, bodyY: 0.55, cabLen: 2.2, cabY: 1.08, cabH: 0.5, cabZ: -0.26, wheelR: 0.34 };
   const L = dims.len, W = dims.wid;
-  // Lower body: the M4, the coupe and the van are built from an extruded
-  // side profile (a sculpted silhouette with a sloped hood/nose and
-  // rounded bevelled edges), not a flat box. Sedans and SUVs keep the
-  // box body, since they are background traffic.
-  if (type === 'm4' || type === 'coupe' || type === 'van') {
+  // Lower body: the M4, the coupe, the van and now every car are built
+  // from an extruded side profile (a sculpted silhouette with a sloped
+  // hood/nose and rounded bevelled edges), not a flat box. Sedans used
+  // to be a flat box with a hood slab; the reference photos (a blue
+  // BMW-style sedan and a sharp white sedan) are the standard now, so
+  // the sedan, the taxi, the hatchback, the SUV, the pickup truck and
+  // the city bus all get the sculpted profile. The moving city cars
+  // are real New York traffic, so no type keeps the box body.
+  if (type === 'm4' || type === 'coupe' || type === 'van' || type === 'sedan' || type === 'taxi' || type === 'hatchback' || type === 'suv' || type === 'truck' || type === 'bus') {
     const hl = L / 2;
     const profile = type === 'van'
       ? [[-hl, 0.32], [-hl, 1.18], [hl * 0.62, 1.18], [hl * 0.82, 0.88], [hl * 0.94, 0.72], [hl, 0.48], [hl * 0.98, 0.32]]
       : type === 'm4'
       ? [[-hl, 0.32], [-hl, 0.80], [-hl * 0.68, 0.86], [-hl * 0.34, 0.88], [hl * 0.34, 0.88], [hl * 0.68, 0.79], [hl * 0.97, 0.67], [hl, 0.45], [hl * 0.98, 0.32]]
+      : (type === 'sedan' || type === 'taxi' || type === 'hatchback')
+      ? [[-hl, 0.30], [-hl, 0.76], [-hl * 0.68, 0.82], [-hl * 0.30, 0.84], [hl * 0.30, 0.84], [hl * 0.68, 0.80], [hl * 0.95, 0.68], [hl, 0.50], [hl * 0.98, 0.30]]
+      : type === 'suv'
+      ? [[-hl, 0.30], [-hl, 0.92], [-hl * 0.55, 0.95], [hl * 0.35, 0.95], [hl * 0.70, 0.88], [hl * 0.92, 0.80], [hl, 0.62], [hl * 0.98, 0.30]]
+      : type === 'truck'
+      ? [[-hl, 0.30], [-hl, 0.88], [hl * 0.10, 0.88], [hl * 0.22, 0.98], [hl * 0.62, 0.98], [hl * 0.85, 0.90], [hl * 0.96, 0.78], [hl, 0.60], [hl * 0.98, 0.30]]
+      : type === 'bus'
+      ? [[-hl, 0.30], [-hl, 1.25], [hl * 0.90, 1.25], [hl, 1.15], [hl, 0.55], [hl * 0.98, 0.30]]
       : [[-hl, 0.32], [-hl, 0.78], [-hl * 0.68, 0.84], [-hl * 0.34, 0.86], [hl * 0.34, 0.86], [hl * 0.68, 0.77], [hl * 0.97, 0.65], [hl, 0.45], [hl * 0.98, 0.32]];
     g.add(extrudedBody(profile, W * 0.96, bodyMat, 0.05));
   } else {
@@ -1704,8 +1813,10 @@ export function buildCar(colorHex, opts) {
     sign.position.set(0, dims.cabY + dims.cabH / 2 + 0.1, dims.cabZ); g.add(sign);
   }
   if (type === 'bus') {
+    // Destination sign on the windshield, at the cabin front, so it
+    // sits on the glass instead of floating ahead of the car.
     const dest = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.3, 0.06), new THREE.MeshBasicMaterial({ color: 0x1a2a3a }));
-    dest.position.set(0, dims.cabY + 0.2, L / 2 - 0.05); g.add(dest);
+    dest.position.set(0, dims.cabY + 0.2, dims.cabZ + dims.cabLen / 2 + 0.04); g.add(dest);
   }
   // M4 power dome: a raised centre ridge on the long sculpted hood, so
   // the nose reads as a BMW M4, not a flat slab.
@@ -1752,6 +1863,24 @@ export function buildCar(colorHex, opts) {
       rail.position.set(sx * W * 0.36, dims.cabY + dims.cabH / 2 + 0.08, -L * 0.05); g.add(rail);
     }
   }
+  // An SUV's roof rails, so the tall SUV roof has a finished edge like
+  // the van. They sit on the roof, not floating above it.
+  if (type === 'suv') {
+    for (const sx of [-1, 1]) {
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.05, L * 0.55), trimMat);
+      rail.position.set(sx * W * 0.36, dims.cabY + dims.cabH / 2 + 0.04, -L * 0.05); g.add(rail);
+    }
+  }
+  // A city bus is long, so extra pillar pairs divide the side glass
+  // into separate windows, like a real bus, not one long dark band.
+  if (type === 'bus') {
+    for (const pz of [-1.6, -0.55, 0.55, 1.6]) {
+      for (const sx of [-1, 1]) {
+        const pillarB = new THREE.Mesh(new THREE.BoxGeometry(0.07, dims.cabH, 0.09), bodyMat);
+        pillarB.position.set(sx * W * 0.42, dims.cabY, dims.cabZ + pz); g.add(pillarB);
+      }
+    }
+  }
   // Wheels: four alloy wheels (tyre, rim, spokes, hub) at the corners,
   // slightly tucked in.
   const wheelZ = L * 0.32, wheelX = W / 2 - 0.08;
@@ -1760,19 +1889,22 @@ export function buildCar(colorHex, opts) {
     wheel.position.set(wx, dims.wheelR, wz);
     g.add(wheel);
   }
-  // Headlights: two bright lenses at the front, with a grille between.
-  // The M4 gets sharp swept headlights (angled back at the outer edge)
-  // and the BMW kidney grille: two tall dark kidneys with a chrome
-  // surround, instead of one wide bar.
+  // Headlights and grille at the front. The M4 keeps its sharp swept
+  // headlights and BMW kidney grille. A rebuilt car gets one of the
+  // two looks from the reference photos: the kidney look (two tall dark
+  // kidneys with a chrome surround, round angel-eye headlights, like
+  // the blue car) or the sharp look (a wide angular black grille with
+  // slim LED headlight bars, like the white car). The van and the bus
+  // keep the plain rectangular headlights and wide bar grille.
   const lightMat = new THREE.MeshBasicMaterial({ color: 0xfff2c0 });
-  for (const sx of [-1, 1]) {
-    const hl = new THREE.Mesh(new THREE.BoxGeometry(type === 'm4' ? 0.5 : 0.42, 0.14, 0.06), lightMat);
-    hl.position.set(sx * W * 0.32, dims.bodyY + 0.12, L / 2 + 0.01);
-    if (type === 'm4') hl.rotation.y = -sx * 0.28;
-    g.add(hl);
-  }
-  if (type === 'm4') {
+  const frontKind = (type === 'sedan' || type === 'taxi' || type === 'hatchback' || type === 'suv' || type === 'truck')
+    ? (o.variant || sedanVariant(color)) : null;
+  if (frontKind === 'kidney') {
     for (const sx of [-1, 1]) {
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.022, 8, 20), chromeMat);
+      ring.position.set(sx * 0.58, dims.bodyY + 0.12, L / 2 + 0.02); g.add(ring);
+      const eye = new THREE.Mesh(new THREE.CircleGeometry(0.095, 20), lightMat);
+      eye.position.set(sx * 0.58, dims.bodyY + 0.12, L / 2 + 0.02); g.add(eye);
       const frame = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.3, 0.04), chromeMat);
       frame.position.set(sx * 0.14, dims.bodyY + 0.04, L / 2 + 0.01); g.add(frame);
       const kidney = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.24, 0.05), trimMat);
@@ -1780,9 +1912,39 @@ export function buildCar(colorHex, opts) {
       const intake = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.12, 0.05), trimMat);
       intake.position.set(sx * W * 0.36, dims.bodyY - dims.bodyH / 2 + 0.12, L / 2 + 0.01); g.add(intake);
     }
+  } else if (frontKind === 'sharp') {
+    for (const sx of [-1, 1]) {
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.07, 0.05), lightMat);
+      bar.position.set(sx * 0.58, dims.bodyY + 0.16, L / 2 + 0.02); g.add(bar);
+      const chev = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.3, 0.05), trimMat);
+      chev.position.set(sx * 0.3, dims.bodyY + 0.0, L / 2 + 0.02); chev.rotation.z = -sx * 0.3; g.add(chev);
+      const intake = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.1, 0.05), trimMat);
+      intake.position.set(sx * W * 0.36, dims.bodyY - dims.bodyH / 2 + 0.12, L / 2 + 0.01); g.add(intake);
+    }
   } else {
-    const grille = new THREE.Mesh(new THREE.BoxGeometry(W * 0.5, 0.16, 0.05), trimMat);
-    grille.position.set(0, dims.bodyY + 0.02, L / 2 + 0.01); g.add(grille);
+    // The bus is wider, so its headlights are wider and set further
+    // apart, clear of the grille.
+    const hlW = type === 'bus' ? 0.5 : (type === 'm4' ? 0.5 : 0.42);
+    const hlX = type === 'bus' ? W * 0.38 : W * 0.32;
+    for (const sx of [-1, 1]) {
+      const hl = new THREE.Mesh(new THREE.BoxGeometry(hlW, 0.14, 0.06), lightMat);
+      hl.position.set(sx * hlX, dims.bodyY + 0.12, L / 2 + 0.01);
+      if (type === 'm4') hl.rotation.y = -sx * 0.28;
+      g.add(hl);
+    }
+    if (type === 'm4') {
+      for (const sx of [-1, 1]) {
+        const frame = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.3, 0.04), chromeMat);
+        frame.position.set(sx * 0.14, dims.bodyY + 0.04, L / 2 + 0.01); g.add(frame);
+        const kidney = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.24, 0.05), trimMat);
+        kidney.position.set(sx * 0.14, dims.bodyY + 0.04, L / 2 + 0.02); g.add(kidney);
+        const intake = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.12, 0.05), trimMat);
+        intake.position.set(sx * W * 0.36, dims.bodyY - dims.bodyH / 2 + 0.12, L / 2 + 0.01); g.add(intake);
+      }
+    } else {
+      const grille = new THREE.Mesh(new THREE.BoxGeometry(W * 0.5, 0.16, 0.05), trimMat);
+      grille.position.set(0, dims.bodyY + 0.02, L / 2 + 0.01); g.add(grille);
+    }
   }
   // Front bumper and rear bumper.
   const bumpF = new THREE.Mesh(new THREE.BoxGeometry(W * 0.98, 0.18, 0.1), trimMat);
@@ -1808,17 +1970,34 @@ export function buildCar(colorHex, opts) {
       tip.rotation.x = Math.PI / 2; tip.position.set(sx * 0.55 + dx, dims.bodyY - dims.bodyH / 2 + 0.12, -L / 2 - 0.05); g.add(tip);
     }
   }
-  // Side mirrors.
+  // Side mirrors: body-coloured, on a short stalk at the front doors,
+  // so they read as real mirrors, not bumps on the cabin.
   for (const sx of [-1, 1]) {
-    const mir = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.12, 0.16), bodyMat);
-    mir.position.set(sx * (W / 2 + 0.05), dims.cabY - 0.05, L * 0.12); g.add(mir);
+    const stalk = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.04, 0.04), bodyMat);
+    stalk.position.set(sx * (W / 2 + 0.03), dims.cabY - 0.05, L * 0.12); g.add(stalk);
+    const mir = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.11, 0.2), bodyMat);
+    mir.position.set(sx * (W / 2 + 0.1), dims.cabY - 0.03, L * 0.12); g.add(mir);
   }
   // A chrome strip along the side, and a licence plate at the rear.
   const strip = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.05, L * 0.7), chromeMat);
   strip.position.set(W / 2 + 0.01, dims.bodyY + 0.05, 0); g.add(strip);
   const strip2 = strip.clone(); strip2.position.x = -W / 2 - 0.01; g.add(strip2);
-  const plate = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.14, 0.03), new THREE.MeshStandardMaterial({ color: 0xf2f2f2, roughness: 0.5 }));
-  plate.position.set(0, dims.bodyY - 0.05, -L / 2 - 0.04); g.add(plate);
+  // NYC plates for every rebuilt city car: the front-look types, the
+  // van and the bus. Only the M4 and the coupe keep the plain plate.
+  if (frontKind || type === 'van' || type === 'bus') {
+    // NYC plates front and rear, one plate number per car, so the
+    // rebuilt city cars read as New York cars, not blank boxes.
+    const plateText = nextNycPlate();
+    const plateMat = new THREE.MeshStandardMaterial({ map: plateTexture(plateText), roughness: 0.5 });
+    const plateF = new THREE.Mesh(new THREE.PlaneGeometry(0.56, 0.14), plateMat);
+    plateF.position.set(0, dims.bodyY - 0.13, L / 2 + 0.08); g.add(plateF);
+    const plateR = new THREE.Mesh(new THREE.PlaneGeometry(0.56, 0.14), plateMat);
+    plateR.position.set(0, dims.bodyY - 0.13, -L / 2 - 0.08); plateR.rotation.y = Math.PI; g.add(plateR);
+    g.userData.plate = plateText;
+  } else {
+    const plate = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.14, 0.03), new THREE.MeshStandardMaterial({ color: 0xf2f2f2, roughness: 0.5 }));
+    plate.position.set(0, dims.bodyY - 0.05, -L / 2 - 0.04); g.add(plate);
+  }
   // Interior, visible through the glass: a dashboard, two front seats,
   // and a steering wheel on the left, so the car is a real car inside
   // as well as out. The wheel sits in front of the driver's seat.
