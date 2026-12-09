@@ -16,8 +16,15 @@ import { GLTFLoader } from './vendor/loaders/GLTFLoader.js';
 // each leg bone's local X axis) for that model's rig: the Matt/Lis/Sam
 // rigs share one set, while Jade's rig has different rest rotations on
 // its legs (left -166 deg, right +129 deg about X), so her legs need
-// different deltas to end up symmetric. Angles measured in Node from
-// the model files; see makeSeatedPerson.
+// different deltas to end up symmetric. Her thigh deltas are NEGATIVE:
+// her leg bones' local X axes map opposite to the Atlas rigs, so the
+// old positive deltas (70/130) swung her thighs backward, knees about
+// 0.25 m behind the hips, and every Jade sitter in the symposium read
+// as facing backward. Measured in the harness (diag-r44-audience-
+// facing): -60/-90 puts both knees about 0.16-0.18 m forward of the
+// hips, matching the Atlas sitters, feet near the floor, hands on the
+// lap. Angles measured in Node from the model files; see
+// makeSeatedPerson.
 // CROWD_DEFS height is the model's real height in scene units (the
 // raw geometry height times the model's root __fit scale), used as the
 // denominator when normalising the crowd to the target height. Do not
@@ -26,7 +33,7 @@ import { GLTFLoader } from './vendor/loaders/GLTFLoader.js';
 // walter 1.36. The crowd is normalised to 1.68 m in makePerson.
 const CROWD_DEFS = [
   { file: 'models/rigged/caleb-alt-civilian.glb', sex: 'm', height: 1.34 },
-  { file: 'models/rigged/jade-rigged.glb', sex: 'f', height: 1.89, sitThighL: 70, sitThighR: 130, sitShinL: -70, sitShinR: -90, sitShoulder: 45, sitHipsY: 0.47 },
+  { file: 'models/rigged/jade-rigged.glb', sex: 'f', height: 1.89, sitThighL: -60, sitThighR: -90, sitShinL: -70, sitShinR: -90, sitShoulder: 45, sitHipsY: 0.47 },
   { file: 'models/rigged/nurse-rigged.glb', sex: 'f', height: 1.53 },
   { file: 'models/rigged/walter-rigged.glb', sex: 'm', height: 1.36 }
 ];
