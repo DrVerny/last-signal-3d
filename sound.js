@@ -294,6 +294,22 @@ export function sfxStep() { noiseHit(0.07, 0.16, 'lowpass', 240 + Math.random() 
 export function sfxThud() { blip('sine', 75, 40, 0.3, 0.38); noiseHit(0.15, 0.22, 'lowpass', 200); }
 export function sfxWhoosh() { noiseHit(0.4, 0.14, 'bandpass', 400, 1200); }
 export function sfxTick() { blip('square', 1500, 1500, 0.04, 0.09); }
+// Car horn: the "ping ping ping" the player asked for is the horn
+// honking, not an indicator tick. Two tones at once (370 + 466 Hz),
+// square wave, one short honk per press. H key, or the on-screen
+// HORN button, while driving. level scales the gain: 1 for the
+// player's own horn, lower for a distant traffic car. when delays
+// the honk in seconds, for a double honk.
+export function sfxHorn(level, when) {
+  const v = level === undefined || level === null ? 1 : Math.max(0, Math.min(1, level));
+  const w = when || 0;
+  blip('square', 370, 370, 0.4, 0.14 * v, w);
+  blip('square', 466, 466, 0.4, 0.12 * v, w);
+}
+// Reverse beeper fallback: a lower two-tone beep, in case the "ping ping
+// ping" the player asked for turns out to be the reverse beeper, not the
+// indicator. Wired to nothing yet; export only, so it can be wired later.
+export function sfxReverseBeep() { blip('square', 880, 880, 0.09, 0.07); blip('square', 660, 660, 0.09, 0.07, 0.12); }
 export function sfxPowerRestored() { blip('sine', 523, 523, 0.12, 0.16); blip('sine', 784, 784, 0.18, 0.16, 0.12); }
 export function sfxBoom() { blip('sine', 120, 30, 0.8, 0.45); noiseHit(0.7, 0.35, 'lowpass', 150); }
 export function sfxGavel() { blip('sine', 200, 80, 0.08, 0.28); blip('sine', 200, 80, 0.08, 0.28, 0.18); }
