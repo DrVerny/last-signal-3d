@@ -4,7 +4,7 @@ import { canvas, renderer, disposeScene, showFrameErrorBanner, healMorphsIfDirty
 import { speakLine, stopSpeaking, initVoiceUI } from './speak.js';
 import { registerHumans, updateSpeakingGestures } from './gestures.js';
 import { registerLipSyncHumans } from './lipsync.js';
-import { initSoundUI, setAmbient, setAmbientLevel, setTension, soundTick, sfxRepair, sfxTick, sfxPowerRestored, sfxBoom, sfxThud, sfxWhoosh } from './sound.js';
+import { initSoundUI, setAmbient, setAmbientLevel, setTension, soundTick, sfxRepair, sfxTick, sfxPowerRestored, sfxBoom, sfxThud, sfxWhoosh, sfxHorn } from './sound.js';
 import { runQTE, runHoldQTE } from './qte.js';
 import { initZamaUI } from './zama.js';
 import { showActionBanner, hideActionBanner, showTrekGuide, hideTrekGuide, updateTrekGuide, flashScreen, dist2D, makeActionMarker, showBriefing, makePedestrian, updatePedestrian, makeCrowd } from './action.js';
@@ -181,6 +181,84 @@ function makeTextSprite(text, color) {
   const tex = signTexture(text, 'rgba(0,0,0,0)', color || '#ffd166', '');
   return new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, fog: false }));
 }
+// A building name as a real advertising board: a thin box whose front
+// face carries the name on a dark board with a gold frame, mounted
+// proud of the wall. The old floating text sprites (transparent
+// background, always facing the camera) read as text pasted on the
+// screen; a board is a physical object fixed to the building.
+function boardFaceTexture(name, sub, w, h) {
+  const cw = 1024, ch = Math.max(128, Math.round(1024 * h / w));
+  return canvasTexture(cw, ch, (ctx, W, H) => {
+    ctx.fillStyle = '#14202e'; ctx.fillRect(0, 0, W, H);
+    const lw = Math.max(6, Math.round(H * 0.04));
+    ctx.strokeStyle = '#ffd166'; ctx.lineWidth = lw;
+    ctx.strokeRect(lw, lw, W - 2 * lw, H - 2 * lw);
+    ctx.strokeStyle = 'rgba(255,209,102,0.45)'; ctx.lineWidth = Math.max(2, Math.round(H * 0.012));
+    ctx.strokeRect(lw * 3, lw * 3, W - 6 * lw, H - 6 * lw);
+    ctx.textAlign = 'center';
+    if (sub) {
+      ctx.fillStyle = '#f2e9d8';
+      fitSignFont(ctx, name, W - 90, Math.round(H * 0.42), 'bold ');
+      ctx.fillText(name, W / 2, H * 0.48);
+      ctx.fillStyle = '#ffd166';
+      fitSignFont(ctx, sub, W - 90, Math.round(H * 0.22), '');
+      ctx.fillText(sub, W / 2, H * 0.82);
+    } else {
+      ctx.fillStyle = '#f2e9d8';
+      fitSignFont(ctx, name, W - 90, Math.round(H * 0.5), 'bold ');
+      ctx.fillText(name, W / 2, H * 0.62);
+    }
+    ctx.textAlign = 'left';
+  });
+}
+function makeWallBoard(name, sub, w, h) {
+  const g = new THREE.Group();
+  const back = new THREE.Mesh(new THREE.BoxGeometry(w + 0.24, h + 0.24, 0.12), stdMat({ color: 0x0e141c, roughness: 0.7 }));
+  back.castShadow = true; back.userData.boardPart = 'back'; g.add(back);
+  const face = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: boardFaceTexture(name, sub, w, h) }));
+  face.position.z = 0.07; face.userData.boardPart = 'face'; g.add(face);
+  g.userData.face = face; g.userData.boardName = name; g.userData.boardSub = sub || '';
+  g.userData.boardW = w; g.userData.boardH = h;
+  return g;
+}
+// The same board on two posts from the ground, for name signs with no
+// wall behind them (road and area signs). The face reads from both
+// sides, like a real highway sign.
+function makePostBoard(name, sub, w, h, centerY) {
+  const g = makeWallBoard(name, sub, w, h);
+  g.userData.face.material.side = THREE.DoubleSide;
+  const postLen = Math.max(0.5, centerY - h / 2);
+  const postMat = stdMat({ color: 0x3a3f44, metalness: 0.6, roughness: 0.4 });
+  for (const px of [-w / 2 + 0.4, w / 2 - 0.4]) {
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, postLen, 8), postMat);
+    post.position.set(px, -h / 2 - postLen / 2, 0); post.castShadow = true; post.userData.boardPart = 'post'; g.add(post);
+  }
+  return g;
+}
+// Where the arrival-lot board sits on each facade: the front face is
+// z -7 and the entrance door tops out at 2.6, so the board hangs above
+// the door and under the roofline. Tall facades take the full board;
+// low ones take a shorter board so it never sticks past the roof.
+const ARRIVAL_BOARD = {
+  symposium: { w: 7.2, h: 2.0, y: 5.0 },
+  windtunnel: { w: 7, h: 1.6, y: 3.6 },
+  hospital: { w: 7.2, h: 2.0, y: 5.0 },
+  fillingstation: { w: 7, h: 0.9, y: 3.05 },
+  hotels: { w: 7.2, h: 2.0, y: 5.0 },
+  airport: { w: 7, h: 1.6, y: 3.6 },
+  carpark: { w: 7, h: 1.8, y: 4.6 },
+  industry: { w: 7, h: 1.8, y: 4.6 },
+  policestation: { w: 7, h: 1.8, y: 4.6 },
+  navybarracks: { w: 7, h: 1.1, y: 3.15 },
+  sensorvault: { w: 7, h: 1.1, y: 3.15 },
+  clothing: { w: 7, h: 1.6, y: 4.0 },
+  dealership: { w: 7, h: 1.6, y: 4.0 },
+  zama: { w: 7.2, h: 2.0, y: 5.0 },
+  court: { w: 7.2, h: 2.0, y: 5.0 },
+  mansion: { w: 7, h: 1.6, y: 3.6 },
+  safehouse: { w: 7, h: 1.6, y: 3.6 },
+  default: { w: 7, h: 1.6, y: 5.1 },
+};
 function pressureDialTexture(label) {
   // Round cream dial face for a real pressure gauge: tick marks and
   // numbers from 0 to 100 PSI, a red zone at 80-100, and the line name
@@ -453,6 +531,27 @@ const parkedCars = {}; // mission number -> parked car group in that mission's s
 let parkedPlaceKey = null;
 let lotCarPlaceKey = null;
 let atParkedLot = false;
+// Parked-car colliders for the mission lots (solid-world rule): the
+// player's own car in its bay is solid, so he walks around it, not
+// through it. Sedan footprint shrunk 0.1 a side like the trek cars:
+// half width 0.825, half length 2.1 around the bay centre. The cars
+// face north (carRotY PI), so length stays along z. setParkedLotColliders
+// replaces the mission's previous boxes instead of appending, because
+// parkPlayerCar rebuilds the car on every mission start (and the
+// rental arrival parks two cars where a normal start parks one).
+const parkedLotBoxes = {}; // mission -> box objects now in that mission's collider list
+function parkedSedanRect(x, z) { return [x - 0.825, z - 2.1, x + 0.825, z + 2.1]; }
+function setParkedLotColliders(mission, rects) {
+  const list = mission === 1 ? mission1Colliders : mission === 2 ? mission2Colliders : mission3Colliders;
+  const old = parkedLotBoxes[mission] || [];
+  for (const b of old) { const i = list.indexOf(b); if (i >= 0) list.splice(i, 1); }
+  const fresh = [];
+  for (const r of rects) {
+    addBoxCollider(list, r[0], r[1], r[2], r[3]);
+    fresh.push(list[list.length - 1]);
+  }
+  parkedLotBoxes[mission] = fresh;
+}
 function disposeCarGroup(g) {
   if (!g) return;
   try { if (g.parent) g.parent.remove(g); } catch (e) { /* ignore */ }
@@ -559,6 +658,7 @@ function parkPlayerCar(mission) {
       group.add(own);
       rentalExtraCar = own;
     }
+    setParkedLotColliders(1, [parkedSedanRect(p.carX, p.carZ), parkedSedanRect(p.cx + 1.4, p.carZ)]);
     return;
   }
   try { disposeCarGroup(parkedCars[mission]); } catch (e) { /* ignore */ }
@@ -570,6 +670,7 @@ function parkPlayerCar(mission) {
   car.position.set(p.carX, 0, p.carZ);
   group.add(car);
   parkedCars[mission] = car;
+  setParkedLotColliders(mission, [parkedSedanRect(p.carX, p.carZ)]);
 }
 // After a drive arrival, stand the player beside the parked car instead
 // of at the default mission spawn, so he has just got out of the car.
@@ -595,14 +696,16 @@ function applyDriveSpawn(mission) {
 // real door on the car (a panel with a window and a handle, hinged at its
 // front edge, swinging outward), clickable in 3D, and there is also an
 // on-screen Get out button while he is seated, so he can never get stuck
-// in the car. The door stays open after he steps out.
+// in the car. The door swings open as he steps out, waits a beat, then
+// swings shut by itself: a parked car never sits with its door hanging
+// open, and the door ends up fully closed, never left ajar.
 // parkedSeat is null when the player is on foot; while he is seated in a
 // parked car it holds the car, the door, the place he ends up standing,
 // and the callback to run once he is out (for an arrival beat, the
 // destination action; for a mission, null - the mission just continues).
 let parkedSeat = null;
 let parkedSeatActive = false;
-let doorSwing = null; // { group, t } while a car door is swinging open
+let doorSwing = null; // { group, t, phase } while a car door is swinging: 'open', then a short 'hold', then 'close' back to shut
 let getOutBtnEl = null;
 let getOutCbTimer = null; // delayed destination action after stepping out (see getOutOfParkedCar)
 function showGetOutButton() {
@@ -685,6 +788,14 @@ function buildCarDoor(car) {
 // the departure beat, where he is about to drive away from the lot.
 function seatPlayerInParkedCar(car, getOutPos, onGetOut, opts) {
   if (!car || !getOutPos) return false;
+  // A door left swinging from an earlier get-out on this same car must
+  // be shut before he sits down again: snap it closed, so no old door
+  // is left hanging open beside the new closed one. A swing on another
+  // car is left alone; it finishes closing on its own.
+  if (doorSwing && doorSwing.group && doorSwing.group.parent === car) {
+    try { doorSwing.group.rotation.y = 0; } catch (e) { /* ignore */ }
+    doorSwing = null;
+  }
   const door = buildCarDoor(car);
   const driver = getAvatar();
   try { if (driver.parent) driver.parent.remove(driver); } catch (e) { /* ignore */ }
@@ -713,9 +824,9 @@ function seatPlayerInParkedCar(car, getOutPos, onGetOut, opts) {
   return true;
 }
 // Open the driver's door and step outside. The door swings open and
-// stays open; the player ends up standing beside the car, at full size,
-// in third person. Always works while he is seated: the Get out button
-// is always visible, and clicking the door does the same thing.
+// then shuts by itself; the player ends up standing beside the car, at
+// full size, in third person. Always works while he is seated: the Get
+// out button is always visible, and clicking the door does the same thing.
 function getOutOfParkedCar() {
   if (!parkedSeatActive || !parkedSeat) return;
   const seat = parkedSeat;
@@ -727,8 +838,9 @@ function getOutOfParkedCar() {
   // is: he stands beside the car until he presses a key afresh, so
   // the briefing finds him at the car, not halfway to the guards.
   suppressHeldKeys();
-  // Swing the door open (animated in the animate loop) and leave it open.
-  doorSwing = { group: seat.door, t: 0 };
+  // Swing the door open (animated in the animate loop), wait a beat,
+  // then swing it shut by itself, so it never stays hanging open.
+  doorSwing = { group: seat.door, t: 0, phase: 'open' };
   // Step out: out of the car, on his feet, at full size, standing at
   // the get-out spot beside the driver's door, facing the building.
   try {
@@ -801,14 +913,33 @@ function updateParkedSeatView() {
   camera.rotation.order = 'YXZ';
   camera.lookAt(pos.x + dirX * 7, 1.3, pos.z + dirZ * 7);
 }
-// Advance an opening car door: swings from closed to about 66 degrees
-// over half a second, then stays open.
+// Swing the car door after a get-out: it opens to about 66 degrees
+// over half a second, holds open for a beat so he sees it, then swings
+// shut by itself over about 0.7 s and ends up fully closed (rotation
+// exactly 0), never left ajar. It runs on foot as well as seated, so
+// the door finishes closing even if he walks away from the car.
 function updateDoorSwing(dt) {
   if (!doorSwing || !doorSwing.group) { doorSwing = null; return; }
-  doorSwing.t = Math.min(1, doorSwing.t + dt / 0.6);
-  const e = 1 - (1 - doorSwing.t) * (1 - doorSwing.t);
-  try { doorSwing.group.rotation.y = 1.15 * e; } catch (err) { /* ignore */ }
-  if (doorSwing.t >= 1) doorSwing = null;
+  const s = doorSwing;
+  if (s.phase === 'hold') {
+    s.t += dt;
+    if (s.t >= 0.8) { s.phase = 'close'; s.t = 0; }
+    return;
+  }
+  if (s.phase === 'close') {
+    s.t = Math.min(1, s.t + dt / 0.7);
+    const e = 1 - (1 - s.t) * (1 - s.t);
+    try { s.group.rotation.y = 1.15 * (1 - e); } catch (err) { /* ignore */ }
+    if (s.t >= 1) {
+      try { s.group.rotation.y = 0; } catch (err) { /* ignore */ }
+      doorSwing = null;
+    }
+    return;
+  }
+  s.t = Math.min(1, s.t + dt / 0.6);
+  const e = 1 - (1 - s.t) * (1 - s.t);
+  try { s.group.rotation.y = 1.15 * e; } catch (err) { /* ignore */ }
+  if (s.t >= 1) { s.phase = 'hold'; s.t = 0; }
 }
 // Station door handle turn, then swing. Touching a handle (click, or
 // walking up to the door) turns the lever down over 0.4 s, then the
@@ -900,25 +1031,9 @@ function seatIfDrove(mission, onGetOut) {
 // before, and missions keep their own lots.
 let arrivalGroup = null;
 let arrivalCar = null;
-let arrivalSignSprite = null;
 let arrivalSavedMissionVis = null;
 let arrivalPendingAction = null;
 let arrivalFacadeGroup = null; // the destination building, rebuilt per place
-// The name over the arrival lot building: a fresh text sprite each time,
-// so the building is named for the destination just driven to.
-function setArrivalSign(name) {
-  if (!arrivalGroup) return;
-  if (arrivalSignSprite) { try { arrivalGroup.remove(arrivalSignSprite); } catch (e) { /* ignore */ } arrivalSignSprite = null; }
-  const sprite = makeTextSprite((name || 'DESTINATION').toUpperCase(), '#ffd166');
-  sprite.scale.set(7, 1.75, 1);
-  // 1 m off the facade (front face at z -7), not 0.1: a billboard
-  // hugging the wall swings its far edge behind the wall plane at
-  // oblique angles, and the depth test clipped the last letters of
-  // long names (SYMPOSIUM, FILLING STATION) on the live check.
-  sprite.position.set(0, 5.0, -6.0);
-  arrivalGroup.add(sprite);
-  arrivalSignSprite = sprite;
-}
 // One shared exterior for every non-mission drive arrival: a ground
 // plane, the destination building at the north (its own distinct build
 // per place, see buildArrivalFacade) with the destination name over
@@ -1086,13 +1201,18 @@ function buildArrivalFacade(key) {
     wins([[-5.5, 3.6], [-3.5, 3.6], [3.5, 3.6], [5.5, 3.6]]);
     door();
   }
-  // The area sign over the door names this part of New York, so every
-  // arrival reads as its own neighbourhood, not the same street.
-  const areaName = areaNameFor(key);
-  const areaSign = new THREE.Mesh(new THREE.PlaneGeometry(6, 1.5), new THREE.MeshBasicMaterial({ map: signTexture(areaName, 'rgba(0,0,0,0)', '#ffd166', ''), transparent: true, depthWrite: false }));
-  areaSign.position.set(0, 4.4, -6.8);
-  areaSign.name = 'areaSign'; areaSign.userData.areaName = areaName;
-  g.add(areaSign);
+  // The building name as a real advertising board mounted on the wall
+  // face (front face z -7), not floating text: a dark board with a gold
+  // frame, the name on top and the area below, sized to the facade so
+  // it sits clear of the door and under the roofline. The board is
+  // rebuilt with the facade, so every arrival reads as its own
+  // neighbourhood, not the same street.
+  const bp = ARRIVAL_BOARD[key] || ARRIVAL_BOARD.default;
+  const bname = ((TRAVEL_PLACES[key] && TRAVEL_PLACES[key].name) || 'DESTINATION').toUpperCase();
+  const board = makeWallBoard(bname, areaNameFor(key), bp.w, bp.h);
+  board.name = 'areaSign'; board.userData.areaName = areaNameFor(key);
+  board.position.set(0, bp.y, -6.92);
+  g.add(board);
 }
 // Show the arrival beat for a destination just driven to. The mission
 // scene hides while the beat runs; the car parks in the lot; the player
@@ -1109,7 +1229,6 @@ function showArrivalBeat(name, onGetOut, key) {
   // the interior returns him here, beside it (see returnToParkedCar).
   if (key) { lotCarPlaceKey = key; parkedPlaceKey = key; }
   buildArrivalFacade(key);
-  setArrivalSign(name);
   try { disposeCarGroup(arrivalCar); } catch (e) { /* ignore */ }
   arrivalCar = null;
   const car = buildPlayerCar();
@@ -1150,8 +1269,10 @@ function hideArrivalBeat() {
 // Coming out of an interior (or closing the store or a landmark card)
 // puts him back in the arrival lot BESIDE his parked car, with a gold
 // Get in the car button: the journey continues from where the car is
-// parked, never from a reset spawn. Getting in seats him in the car
-// and opens the map; closing the map while seated steps him back out
+// parked, never from a reset spawn. Getting in only seats him in the
+// car, so he can drive out of the lot himself; the map never pops up
+// on its own, it opens only from the Map button by the mission board
+// (or the M key). Closing the map while seated steps him back out
 // beside the car; closing it while standing puts the mission scene
 // back, as before. When there is no lot car (a Skip arrival), the
 // map opens directly, exactly as it used to.
@@ -1170,6 +1291,36 @@ function showGetInButton() {
   getInBtnEl.style.display = 'block';
 }
 function hideGetInButton() { if (getInBtnEl) getInBtnEl.style.display = 'none'; }
+// The Map button by the mission board: a gold button under the
+// Objectives panel at the left edge of the screen, the way the city
+// map opens on demand (the M key does the same). Getting in the car
+// never opens the map by itself, so the button has to be easy to
+// find: it sits right under the mission list, visible on foot and
+// while driving, in Act II only.
+let mapButtonEl = null;
+function showMapButton() {
+  if (!mapButtonEl) {
+    mapButtonEl = document.createElement('button');
+    mapButtonEl.id = 'act2MapBtn';
+    mapButtonEl.type = 'button';
+    mapButtonEl.textContent = 'MAP - New York (M)';
+    mapButtonEl.title = 'Open the city map - pick where to drive (or press M)';
+    mapButtonEl.style.cssText = 'display:block;width:100%;margin:8px 0 0;padding:10px;font-size:15px;font-weight:bold;background:#ffd166;color:#111;border:none;border-radius:8px;cursor:pointer;';
+    mapButtonEl.onclick = () => { openCityMap(); };
+    // Right under the mission board (the Objectives panel in the HUD).
+    // In the live page the panel exists; in a bare DOM it does not,
+    // so the button falls back to a fixed button at the left edge.
+    const obj = document.getElementById('objectives');
+    if (obj && obj.parentNode && typeof obj.parentNode.insertBefore === 'function') {
+      try { obj.parentNode.insertBefore(mapButtonEl, obj.nextSibling); } catch (e) { document.body.appendChild(mapButtonEl); }
+    } else {
+      mapButtonEl.style.cssText += 'position:fixed;left:12px;top:340px;width:200px;z-index:6;';
+      document.body.appendChild(mapButtonEl);
+    }
+  }
+  mapButtonEl.style.display = '';
+}
+function hideMapButton() { if (mapButtonEl) mapButtonEl.style.display = 'none'; }
 function getInParkedCar() {
   if (!arrivalCar || parkedSeatActive) return;
   hideGetInButton();
@@ -1178,7 +1329,11 @@ function getInParkedCar() {
     // beside the car again, so the way back in is offered again.
     if (atParkedLot) showGetInButton();
   });
-  if (seated) openCityMap(lotCarPlaceKey || undefined);
+  // Getting in only seats him in the car: the map never pops up on
+  // its own. He drives out of the lot himself, and opens the map from
+  // the Map button by the mission board whenever he wants to pick a
+  // destination.
+  if (seated) toast('You are in the car. Open the Map by the mission board to pick a destination, or drive out of the lot yourself.');
   else showGetInButton();
 }
 export function returnToParkedCar() {
@@ -1301,6 +1456,10 @@ addEventListener('keydown', e => {
   if (!actActive) return;
   const k = e.key.toLowerCase();
   if (suppressedKeys.has(k)) return;
+  // Driving out of the lot owns the keys: the exit phase has its own
+  // capture-phase handler, and W while seated would otherwise step
+  // him straight back out of the car.
+  if (lotExitActive) return;
   keys[k] = true;
   // Seated in a parked car, the natural "let me move" keys step him
   // out first: without this a missed button click left WASD, drags,
@@ -2259,10 +2418,11 @@ function buildMission1() {
   // Parking lot in front of the skyscraper lobby, east of the dirt
   // track, so the player's car has a marked space at the facility.
   buildParkingLot(mission1, PARKING[1].cx, PARKING[1].cz, PARKING[1].carX);
-  // The area sign names this part of New York on arrival.
-  const m1Sign = makeTextSprite('RONDOUT - UPSTATE NEW YORK', '#ffd166');
-  m1Sign.name = 'areaSign'; m1Sign.userData.areaName = 'RONDOUT - UPSTATE NEW YORK';
-  m1Sign.scale.set(7, 1.6, 1); m1Sign.position.set(0, 4.0, 2.5); mission1.add(m1Sign);
+  // The area sign names this part of New York on arrival: a real board
+  // on posts, not floating text.
+  const m1Board = makePostBoard('RONDOUT - UPSTATE NEW YORK', '', 7, 1.6, 4.0);
+  m1Board.name = 'areaSign'; m1Board.userData.areaName = 'RONDOUT - UPSTATE NEW YORK';
+  m1Board.position.set(0, 4.0, 2.5); mission1.add(m1Board);
   // The station door hangs in a hinge group at its left edge, so it can
   // swing open instead of vanishing when the player enters. The slab,
   // the raised panels and the brass lever handles on both faces all ride
@@ -2560,6 +2720,10 @@ function startArrival() {
   // A rental car waits by the platform end (0.05 ZAMA): he drives it to the
   // facility, parks it, and only then does the mission begin.
   buildStationRental();
+  // The Map button by the mission board is how the city map opens
+  // on demand in Act II (getting in the car never opens it by
+  // itself), so it shows from the moment the act starts.
+  try { showMapButton(); } catch (e) { /* button is best effort */ }
   toast('Rondout station, 6 AM. You step off the train. A rental car is waiting by the platform - 0.05 ZAMA. Take it to the water facility.');
 }
 function startMission1() {
@@ -2699,23 +2863,38 @@ function hideTakeRentalButton() { if (takeRentalBtnEl) takeRentalBtnEl.style.dis
 function startRentalDrive() {
   if (rentalTaken || travelActive || mission1Started) return;
   if (getBalance() < 0.05) { toast('You need 0.05 ZAMA for the rental car.'); return; }
+  if (!stationRental || !stationRental.group) { toast('The rental car would not start - try again.'); return; }
   rentalTaken = true;
   hideTakeRentalButton();
-  // The station rental is the car he drives: take it off the platform
-  // so it does not sit there twice after the drive.
-  disposeStationRental();
   travelRental = true;
   mapFromKey = 'reservoir';
+  // No jump to the road: he is seated in the rental car at the
+  // station and drives it out himself, north up the track toward
+  // the facility. The station car is only removed once he reaches
+  // the gate and the road drive starts (see finishLotExitDrive).
   try {
-    startTravelDrive('reservoir', () => {
-      arrivedByRental = true;
-      startMission1();
-    });
+    // stationRental.group is a wrapper (pad, sign, hit box, and the
+    // car inside it at local (4.5, 9), facing north). The car he
+    // drives is the sedan inside it, not the wrapper at the origin:
+    // seating and driving the wrapper put him at (0, 0) facing south.
+    const rentalCar = (stationRental.group.children || []).find(c => c.userData && c.userData.carName === 'Rental car') || stationRental.group;
+    const seated = seatPlayerInParkedCar(rentalCar, { x: 3.0, z: 309, yaw: 0 }, null, { quiet: true });
+    if (!seated) throw new Error('could not seat the player in the rental car');
     spendMoney(0.05);
     toast('Rental car - 0.05 ZAMA. Balance: ' + moneyFmt(getBalance()) + '.');
+    // Station-local bounds: the car drives north out of the station
+    // (local z falls toward the facility). The gate sits at the north
+    // edge of the station ground.
+    beginLotExitDrive('reservoir', () => {
+      arrivedByRental = true;
+      startMission1();
+    }, { bounds: { x: [-7, 10.5], z: [-5, 13] }, gate: { x: 4.5, z: -5 }, dir: -1, isRental: true });
   } catch (e) {
-    // The drive did not start: put the rental back and let him try again.
+    // The drive did not start: step out, put the rental back and let
+    // him try again.
     travelRental = false; rentalTaken = false;
+    try { if (parkedSeatActive) getOutOfParkedCar(); } catch (err) { /* ignore */ }
+    try { disposeStationRental(); } catch (err) { /* ignore */ }
     buildStationRental();
     toast('The rental car would not start - try again.');
   }
@@ -2887,12 +3066,11 @@ function buildMission2() {
   }
   const lotLight = new THREE.PointLight(0xffd9a0, 100, 32, 2);
   lotLight.position.set(-8.5, 4.1, 6.1); mission2.add(lotLight);
-  const subSign = new THREE.Sprite(new THREE.SpriteMaterial({ map: signTexture('CON EDISON SUBSTATION', '#1a2a44', '#ffd166', ''), transparent: true, depthWrite: false }));
+  // The substation sign is one board with the name and the area on it,
+  // so no floating text hangs over it.
+  const subSign = new THREE.Sprite(new THREE.SpriteMaterial({ map: signTexture('CON EDISON SUBSTATION', '#1a2a44', '#ffd166', 'LONG ISLAND CITY, QUEENS'), transparent: true, depthWrite: false }));
+  subSign.name = 'areaSign'; subSign.userData.areaName = 'LONG ISLAND CITY, QUEENS';
   subSign.scale.set(8, 2, 1); subSign.position.set(0, 3.7, -2.1); mission2.add(subSign);
-  // The area sign above it names this part of New York.
-  const m2Sign = makeTextSprite('LONG ISLAND CITY, QUEENS', '#ffd166');
-  m2Sign.name = 'areaSign'; m2Sign.userData.areaName = 'LONG ISLAND CITY, QUEENS';
-  m2Sign.scale.set(7, 1.6, 1); m2Sign.position.set(0, 5.4, -2.1); mission2.add(m2Sign);
   // The living city around the yard: the substation sits in Long Island
   // City, so beyond the north fence there is a road with moving cars,
   // houses, an elevated train track with a passing train, and the
@@ -2925,24 +3103,50 @@ function buildMission2() {
 const cityCars = [];
 const cityPedestrians = [];
 let cityTrain = null;
+// A jam car honks its horn: the same two-tone horn as the player's,
+// quieter and more distant, twice in a row. The horn is shared
+// (sfxHorn), so it respects mute and the game's audio context.
 let hornTimer = 0;
-let hornCtx = null;
 function honkHorn() {
+  try { sfxHorn(0.35); sfxHorn(0.35, 0.22); } catch (e) { /* horn is decoration */ }
+}
+// Indicator lamps for a traffic car: small amber lamps at the four
+// corners, on the front and rear faces where the player can see them
+// (front lamps for oncoming cars, rear lamps for cars ahead). Left is
+// the car's own left (local +x); right is local -x. Stored on the
+// car's userData so the drive loop can blink the signalled side.
+function addCarIndicators(car) {
   try {
-    if (!hornCtx) hornCtx = new (window.AudioContext || window.webkitAudioContext)();
-    if (hornCtx.state === 'suspended') hornCtx.resume();
-    const t0 = hornCtx.currentTime;
-    for (const start of [0, 0.22]) {
-      const osc = hornCtx.createOscillator();
-      osc.type = 'square'; osc.frequency.value = 370;
-      const g = hornCtx.createGain();
-      g.gain.setValueAtTime(0.0001, t0 + start);
-      g.gain.exponentialRampToValueAtTime(0.05, t0 + start + 0.02);
-      g.gain.exponentialRampToValueAtTime(0.0001, t0 + start + 0.18);
-      osc.connect(g); g.connect(hornCtx.destination);
-      osc.start(t0 + start); osc.stop(t0 + start + 0.2);
-    }
-  } catch (e) { /* no audio - the jam is still visible */ }
+    const box = new THREE.Box3().setFromObject(car);
+    const hx = (box.max.x - box.min.x) / 2 * 0.75;
+    const hz = (box.max.z - box.min.z) / 2 + 0.01;
+    const mk = (x, z) => {
+      const m = new THREE.Mesh(
+        new THREE.BoxGeometry(0.16, 0.1, 0.08),
+        new THREE.MeshBasicMaterial({ color: 0xffaa00 })
+      );
+      m.position.set(x, 0.75, z);
+      m.visible = false;
+      m.name = 'indicator';
+      car.add(m);
+      return m;
+    };
+    const fl = mk(hx, hz), fr = mk(-hx, hz), rl = mk(hx, -hz), rr = mk(-hx, -hz);
+    car.userData.indicators = { left: [fl, rl], right: [fr, rr] };
+  } catch (e) { /* indicators are decoration */ }
+}
+// Blink a traffic car's signalled side: amber lamps on, 0.35 s on,
+// 0.35 s off, while it signals or drifts. The other side stays dark,
+// and all lamps go dark when the signal ends.
+function updateCarSignal(c, t) {
+  try {
+    const ind = c.group && c.group.userData && c.group.userData.indicators;
+    if (!ind) return;
+    const on = !!c.signal && (c.phase === 'signal' || c.phase === 'drift') && (Math.floor(t / 0.35) % 2 === 0);
+    const show = on ? c.signal : null;
+    for (const m of ind.left) m.visible = show === 'left';
+    for (const m of ind.right) m.visible = show === 'right';
+  } catch (e) { /* indicators are decoration */ }
 }
 // White modern facade: a clean white wall with a regular grid of small
 // square windows, like the hospital in the photo the user sent (tall white
@@ -2953,11 +3157,35 @@ function whiteFacadeTexture(cols, rows, litRatio) {
   const ctx = c.getContext('2d');
   ctx.fillStyle = '#f4f6f8'; ctx.fillRect(0, 0, 256, 256);
   ctx.fillStyle = '#e2e6ea'; ctx.fillRect(0, 0, 256, 10);
+  // A slightly darker ground-floor band, like a real street-level base.
+  if (rows > 2) { ctx.fillStyle = '#dfe4e8'; ctx.fillRect(0, 256 - 256 / rows * 0.9, 256, 256 / rows * 0.9); }
   const gw = 256 / cols, gh = 256 / rows;
-  for (let r = 0; r < rows; r++) for (let col = 0; col < cols; col++) {
-    const lit = Math.random() < (litRatio || 0);
-    ctx.fillStyle = lit ? '#ffd166' : '#2a3a4a';
-    ctx.fillRect(col * gw + gw * 0.22, r * gh + gh * 0.25, gw * 0.56, gh * 0.5);
+  for (let r = 0; r < rows; r++) {
+    // A thin floor band under each row, so the storeys read apart.
+    ctx.fillStyle = 'rgba(120,130,140,0.35)';
+    ctx.fillRect(0, (r + 1) * gh - 2, 256, 2);
+    for (let col = 0; col < cols; col++) {
+      const x = col * gw + gw * 0.2, y = r * gh + gh * 0.22, w = gw * 0.6, h = gh * 0.52;
+      // Frame: a pale border with a shadowed lower edge, so each window
+      // reads as a framed opening instead of a flat dark square.
+      ctx.fillStyle = '#ffffff'; ctx.fillRect(x - 2, y - 2, w + 4, h + 4);
+      ctx.fillStyle = 'rgba(90,100,110,0.55)'; ctx.fillRect(x - 2, y + h + 1, w + 4, 2);
+      // Glass: lit windows glow warm gold, unlit ones are dark glass
+      // with a lighter top, like sky reflected in the pane.
+      const lit = Math.random() < (litRatio || 0);
+      if (lit) {
+        const g = ctx.createLinearGradient(x, y, x, y + h);
+        g.addColorStop(0, '#ffe9a8'); g.addColorStop(1, '#ffb84d');
+        ctx.fillStyle = g;
+      } else {
+        const g = ctx.createLinearGradient(x, y, x, y + h);
+        g.addColorStop(0, '#4a6a8a'); g.addColorStop(1, '#1c2a3a');
+        ctx.fillStyle = g;
+      }
+      ctx.fillRect(x, y, w, h);
+      // Sill: a pale ledge under the glass.
+      ctx.fillStyle = '#dfe4e8'; ctx.fillRect(x - 2, y + h + 2, w + 4, 2);
+    }
   }
   const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
@@ -2977,10 +3205,30 @@ function skyscraperFacadeTexture(base, cols, rows, litRatio) {
   const ctx = c.getContext('2d');
   ctx.fillStyle = base; ctx.fillRect(0, 0, 256, 256);
   const gw = 256 / cols, gh = 256 / rows;
-  for (let r = 0; r < rows; r++) for (let col = 0; col < cols; col++) {
-    if (Math.random() < (litRatio || 0.35)) ctx.fillStyle = Math.random() < 0.6 ? '#ffd166' : '#cfe4ff';
-    else ctx.fillStyle = 'rgba(8,14,22,0.85)';
-    ctx.fillRect(col * gw + gw * 0.22, r * gh + gh * 0.25, gw * 0.56, gh * 0.5);
+  for (let r = 0; r < rows; r++) {
+    // A thin floor band under each row, so the storeys read apart.
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.fillRect(0, (r + 1) * gh - 2, 256, 2);
+    for (let col = 0; col < cols; col++) {
+      const x = col * gw + gw * 0.2, y = r * gh + gh * 0.22, w = gw * 0.6, h = gh * 0.52;
+      // Frame: a pale border with a shadowed lower edge, so each window
+      // reads as a framed opening instead of a flat dark square.
+      ctx.fillStyle = 'rgba(235,235,225,0.9)'; ctx.fillRect(x - 2, y - 2, w + 4, h + 4);
+      ctx.fillStyle = 'rgba(0,0,0,0.4)'; ctx.fillRect(x - 2, y + h + 1, w + 4, 2);
+      if (Math.random() < (litRatio || 0.35)) {
+        const g = ctx.createLinearGradient(x, y, x, y + h);
+        if (Math.random() < 0.6) { g.addColorStop(0, '#ffe9a8'); g.addColorStop(1, '#ffb84d'); }
+        else { g.addColorStop(0, '#e8f2ff'); g.addColorStop(1, '#9ab8d8'); }
+        ctx.fillStyle = g;
+      } else {
+        const g = ctx.createLinearGradient(x, y, x, y + h);
+        g.addColorStop(0, 'rgba(40,60,80,0.95)'); g.addColorStop(1, 'rgba(8,14,22,0.95)');
+        ctx.fillStyle = g;
+      }
+      ctx.fillRect(x, y, w, h);
+      // Sill: a pale ledge under the glass.
+      ctx.fillStyle = 'rgba(235,235,225,0.75)'; ctx.fillRect(x - 2, y + h + 2, w + 4, 2);
+    }
   }
   const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
@@ -3006,6 +3254,14 @@ function skyFacadePalette(glow, register) {
   });
   return mats;
 }
+// Shared facade trim materials: one set reused by every roadside
+// building, so the real window frames, cornices and bases add meshes
+// but no new materials. trimMat is pale painted wood and stone, glassMat
+// is dark reflective glass, baseMat is dark street-level stone.
+const facadeTrimMat = stdMat({ color: 0xe8e2d4, roughness: 0.85 });
+const facadeGlassMat = new THREE.MeshStandardMaterial({ color: 0x2a4a6a, roughness: 0.15, metalness: 0.4 });
+const facadeBaseMat = stdMat({ color: 0x4a4a48, roughness: 0.95 });
+const facadeCorniceMat = stdMat({ color: 0xd8cfc0, roughness: 0.9 });
 // Classic NYC rooftop water tower: a wooden barrel on legs with a cone roof.
 function makeWaterTower() {
   const g = new THREE.Group();
@@ -3060,6 +3316,15 @@ function makeSkyscraper(style, w, h, d, facadeMat) {
   } else { // slab
     box(w, h, d, h / 2, facadeMat);
     box(w * 0.5, 1.2, d * 0.5, h + 0.6, roofMat);
+  }
+  // A real street-level base and, on the flat-topped styles, a proud
+  // cornice, so the tower meets the ground and the sky with depth
+  // instead of a flat box ending in mid-air.
+  const plinth = new THREE.Mesh(new THREE.BoxGeometry(w + 0.3, 1.2, d + 0.3), facadeBaseMat);
+  plinth.position.y = 0.6; plinth.castShadow = true; plinth.userData.facadePart = 'base'; g.add(plinth);
+  if (style === 'slab' || style === 'brick') {
+    const cornice = new THREE.Mesh(new THREE.BoxGeometry(w + 0.3, 0.35, d + 0.3), facadeCorniceMat);
+    cornice.position.y = h + 0.17; cornice.castShadow = true; cornice.userData.facadePart = 'cornice'; g.add(cornice);
   }
   return g;
 }
@@ -3159,9 +3424,31 @@ function makeShopAwning(color, label) {
   const awn = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.12, 1.6), stdMat({ color, roughness: 0.8 }));
   awn.position.set(0, 2.6, 0.8); awn.rotation.x = 0.35; g.add(awn);
   if (label) {
-    const s = makeTextSprite(label, '#f2e9d8');
-    s.scale.set(3.2, 0.8, 1); s.position.set(0, 3.3, 0.9); g.add(s);
+    // The shop name as a real board on the awning's front edge, like a
+    // valance sign, not floating text above it.
+    const b = makeWallBoard(label, '', 3.4, 0.6);
+    b.position.set(0, 2.33, 1.58); g.add(b);
   }
+  return g;
+}
+// A real shopfront for the ground floor of a low tower: a pale trim
+// frame proud of the wall, dark glass recessed behind it, a mullion down
+// the middle, a sill under the glass, and a door beside it. Built facing
+// local +z (toward the road); rotate the group like the awnings
+// (side > 0 ? -PI/2 : PI/2) so +z points at the road.
+function makeRoadShopfront(width) {
+  const g = new THREE.Group();
+  const w = width || 4.4;
+  const trim = new THREE.Mesh(new THREE.BoxGeometry(w, 2.5, 0.16), facadeTrimMat);
+  trim.position.set(0, 1.35, 0); trim.castShadow = true; trim.userData.facadePart = 'shopfrontTrim'; g.add(trim);
+  const glass = new THREE.Mesh(new THREE.PlaneGeometry(w - 1.6, 2.0), facadeGlassMat);
+  glass.position.set(-0.55, 1.35, 0.06); glass.userData.facadePart = 'shopfrontGlass'; g.add(glass);
+  const mull = new THREE.Mesh(new THREE.BoxGeometry(0.08, 2.0, 0.04), facadeTrimMat);
+  mull.position.set(-0.55, 1.35, 0.08); mull.userData.facadePart = 'shopfrontTrim'; g.add(mull);
+  const door = new THREE.Mesh(new THREE.BoxGeometry(0.95, 2.2, 0.08), stdMat({ color: 0x2a2118, roughness: 0.7 }));
+  door.position.set(w / 2 - 0.75, 1.15, 0.07); door.userData.facadePart = 'shopfrontDoor'; g.add(door);
+  const sill = new THREE.Mesh(new THREE.BoxGeometry(w - 1.6, 0.12, 0.14), facadeTrimMat);
+  sill.position.set(-0.55, 0.3, 0.06); sill.userData.facadePart = 'shopfrontTrim'; g.add(sill);
   return g;
 }
 function buildCityEnvironment() {
@@ -3213,6 +3500,9 @@ function buildCityEnvironment() {
     pc.position.set(px, 0, pz);
     pc.rotation.y = faceEast ? Math.PI / 2 : -Math.PI / 2;
     mission2.add(pc);
+    // Solid: the quarter turn puts the sedan's length along x and its
+    // width along z, shrunk 0.1 a side like the trek cars.
+    addBoxCollider(mission2Colliders, px - 2.1, pz - 0.825, px + 2.1, pz + 0.825);
   }
   // Trees lining the far sidewalk.
   for (const tx of [-38, -26, -14, -2, 10, 22, 34, 42]) {
@@ -3235,6 +3525,9 @@ function buildCityEnvironment() {
     const pc = makeStreetCar(parkCols[i % parkCols.length]);
     pc.position.set(-30 + i * 9, 0, -7.2);
     mission2.add(pc);
+    // Solid: unrotated, so the sedan's length runs along z, shrunk
+    // 0.1 a side like the trek cars.
+    addBoxCollider(mission2Colliders, -30 + i * 9 - 0.825, -7.2 - 2.1, -30 + i * 9 + 0.825, -7.2 + 2.1);
   }
   // Cars: two lanes, one each way, with DIFFERENT types of cars on the
   // road - sedan, SUV, taxi, pickup truck, bus, hatchback and van - so
@@ -3255,7 +3548,7 @@ function buildCityEnvironment() {
     car.position.set(-44 + i * 11, 0, east ? -9.0 : -11.0); // car lanes, inside the bike lanes
     if (!east) car.rotation.y = Math.PI; // face the direction of travel
     mission2.add(car);
-    cityCars.push({ group: car, speed: east ? laneSpeed.east : laneSpeed.west });
+    cityCars.push({ group: car, speed: east ? laneSpeed.east : laneSpeed.west, honkAt: 0 });
   }
   // The grey van: a plain grey van with blue windows, driving the east
   // lane with the other traffic. No logo, no text, no rope, no person
@@ -3263,7 +3556,7 @@ function buildCityEnvironment() {
   const greyVan = buildCar(0x9aa5ad, { type: 'van' });
   greyVan.position.set(-20, 0, -9.0);
   mission2.add(greyVan);
-  cityCars.push({ group: greyVan, speed: laneSpeed.east });
+  cityCars.push({ group: greyVan, speed: laneSpeed.east, honkAt: 0 });
   // Pedestrians on the sidewalks: a busy crowd, like the plaza video -
   // singles and pairs, different paces, some on a phone, some with bags.
   // They walk along the street (lane axis x) and wrap at the ends, so
@@ -3271,6 +3564,7 @@ function buildCityEnvironment() {
   const nearCrowd = makeCrowd({ count: 4, lane: { axis: 'x', fixed: -6.3, min: -44, max: 44 } });
   const farCrowd = makeCrowd({ count: 8, lane: { axis: 'x', fixed: -14.5, min: -44, max: 44 } });
   for (const p of [...nearCrowd, ...farCrowd]) { mission2.add(p.group); cityPedestrians.push(p); }
+  createChatterBubbles(mission2, cityChatterBubbles);
   // Houses beyond the road (z = -16), a small residential row - clean
   // white modern boxes with rows of windows, like the photo, flat roofs.
   const shopNames = ['CAFE', 'DELI', 'BAKERY', 'PHARMACY', 'FLOWERS', 'BOOKS', 'PIZZA'];
@@ -3482,12 +3776,118 @@ const DRIVE_MAX_SPEED = 12, DRIVE_CREEP_SPEED = 3, DRIVE_ROAD_LEN = 720;
 // travelGroup, so it is hidden again when the drive ends (this also
 // fixes the sedan mesh that used to stay stuck to the camera).
 let driveCar = null;
+let travelParkedBoxes = []; // { x0, z0, x1, z1 } of every parked car placed in the travel scene, for the driving collision check
+let travelThudAt = -10; // seconds (drive clock) of the last parked-car bump thud, so holding gas against a car does not thud every frame
 // Trekking: some legs are done on foot. The trek is a real walk through
 // the busy street (the green tiled MAIN ST, sidewalks, shops, parked
 // cars, a traffic jam, pedestrians) from one end to a gold marker at the
 // other end. No car, no skip - the player walks it with WASD.
 let trekActive = false, trekGroup = null, trekPedestrians = [], trekOnArrive = null, trekToKey = null;
 let trekDestX = 0, trekDestZ = -45;
+// ---------- Sidewalk chatter: floating speech bubbles ----------
+// Pedestrians talk to themselves while the player drives or walks
+// past: a small white speech bubble over the head of the nearest
+// couple, cycling short ambient lines every few seconds. Purely
+// ambient: no dialogue, no missions, no interaction, and nobody
+// leaves the sidewalk to do it. Each scene owns CHATTER_COUNT shared
+// bubble sprites (not one per pedestrian), which follow the current
+// nearest talkers, so the screen never clutters.
+const CHATTER_LINES = [
+  'Running late again.',
+  'This traffic never ends.',
+  'I need coffee.',
+  'Did you see the lights go out?',
+  'Almost there now.',
+  'Cold out today.'
+];
+const CHATTER_COUNT = 2; // bubbles on screen at once
+const CHATTER_SECS = 4; // seconds each pair of talkers holds the floor
+const CHATTER_BUBBLE_Y = 2.2; // bubble centre height above the talker's feet
+function makeSpeechBubble() {
+  const c = document.createElement('canvas'); c.width = 512; c.height = 160;
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, fog: false }));
+  sprite.scale.set(2.4, 0.75, 1);
+  sprite.visible = false;
+  const bubble = { sprite, canvas: c, tex, line: '' };
+  bubble.setText = function (line) {
+    if (line === bubble.line) return;
+    bubble.line = line;
+    try {
+      const ctx = c.getContext('2d');
+      ctx.clearRect(0, 0, 512, 160);
+      // White rounded bubble with a small tail at the bottom centre.
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = '#222222'; ctx.lineWidth = 4;
+      const r = 28, x0 = 6, y0 = 6, x1 = 506, y1 = 122;
+      ctx.beginPath();
+      ctx.moveTo(x0 + r, y0);
+      ctx.lineTo(x1 - r, y0); ctx.arcTo(x1, y0, x1, y0 + r, r);
+      ctx.lineTo(x1, y1 - r); ctx.arcTo(x1, y1, x1 - r, y1, r);
+      ctx.lineTo(276, y1); ctx.lineTo(256, 152); ctx.lineTo(236, y1);
+      ctx.lineTo(x0 + r, y1); ctx.arcTo(x0, y1, x0, y1 - r, r);
+      ctx.lineTo(x0, y0 + r); ctx.arcTo(x0, y0, x0 + r, y0, r);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+      // Dark text, shrunk until it fits the bubble.
+      ctx.fillStyle = '#222222'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      let px = 46;
+      ctx.font = 'bold ' + px + 'px Arial';
+      while (px > 24 && ctx.measureText(line).width > 460) { px -= 2; ctx.font = 'bold ' + px + 'px Arial'; }
+      ctx.fillText(line, 256, 64);
+      ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+      tex.needsUpdate = true;
+    } catch (e) { /* a bubble that cannot draw stays hidden */ }
+  };
+  return bubble;
+}
+function createChatterBubbles(parent, store) {
+  if (store.length) return;
+  for (let i = 0; i < CHATTER_COUNT; i++) {
+    const b = makeSpeechBubble();
+    parent.add(b.sprite);
+    store.push(b);
+  }
+}
+function hideChatter(bubbles) {
+  for (const b of bubbles || []) { try { b.sprite.visible = false; } catch (e) { /* ignore */ } }
+}
+// Pick the nearest visible pedestrians to (refX, refZ) every
+// CHATTER_SECS and show one bubble over each, then follow them as
+// they walk. state is { timer, picks, lineIdx } owned by the caller.
+function updateChatter(state, list, bubbles, dt, refX, refZ) {
+  if (!list || !list.length || !bubbles || !bubbles.length) return;
+  state.timer -= dt;
+  if (state.timer <= 0) {
+    state.timer = CHATTER_SECS;
+    const scored = [];
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i];
+      if (!p || !p.group || p.group.visible === false) continue;
+      const px = (p.x !== undefined) ? p.x : p.group.position.x;
+      const pz = (p.z !== undefined) ? p.z : p.group.position.z;
+      const dx = px - refX, dz = pz - refZ;
+      scored.push({ i, d: dx * dx + dz * dz });
+    }
+    scored.sort((a, b) => a.d - b.d);
+    state.picks = scored.slice(0, bubbles.length).map(s => s.i);
+    state.lineIdx = (state.lineIdx || 0) + 1;
+    for (let b = 0; b < bubbles.length; b++) {
+      if (b < state.picks.length) bubbles[b].setText(CHATTER_LINES[(state.lineIdx + b) % CHATTER_LINES.length]);
+    }
+  }
+  for (let b = 0; b < bubbles.length; b++) {
+    const bubble = bubbles[b];
+    const pi = state.picks ? state.picks[b] : undefined;
+    const p = (pi !== undefined) ? list[pi] : null;
+    if (!p || !p.group || p.group.visible === false) { bubble.sprite.visible = false; continue; }
+    bubble.sprite.visible = true;
+    bubble.sprite.position.set(p.group.position.x, p.group.position.y + CHATTER_BUBBLE_Y, p.group.position.z);
+  }
+}
+let travelChatterBubbles = [], cityChatterBubbles = [], trekChatterBubbles = [];
+let travelChatter = { timer: 0, picks: [], lineIdx: 0 };
+let cityChatter = { timer: 0, picks: [], lineIdx: 0 };
+let trekChatter = { timer: 0, picks: [], lineIdx: 0 };
 let travelMapEl = null;
 let travelToKey = null, travelMiles = 0, travelLastMilesShown = -1;
 let travelFuelCounted = 0; // miles of this drive already charged to the tank
@@ -3538,7 +3938,7 @@ function applyDriveArea(toKey) {
   if (driveAreaSign && driveAreaSign.userData.areaName !== name) {
     try {
       const old = driveAreaSign.material.map;
-      driveAreaSign.material.map = signTexture(name, 'rgba(0,0,0,0)', '#ffd166', '');
+      driveAreaSign.material.map = boardFaceTexture(name, '', 10, 2.4);
       driveAreaSign.material.needsUpdate = true;
       if (old) old.dispose();
     } catch (e) { /* the sign is dressing; never break a drive */ }
@@ -3723,10 +4123,29 @@ function makeMarketShopRow(zTop, zBottom, palette, startIdx, parent) {
     shop.position.set(-8.6, h / 2, zc); shop.castShadow = true; host.add(shop);
     const cornice = new THREE.Mesh(new THREE.BoxGeometry(5.3, 0.25, 20.3), corniceMat);
     cornice.position.set(-8.6, h + 0.1, zc); host.add(cornice);
+    // A dark base plinth along the road face, so the shop meets the
+    // sidewalk with a real base instead of a flat wall ending at the ground.
+    const shopBase = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.6, 20.1), facadeBaseMat);
+    shopBase.position.set(-6.05, 0.3, zc); shopBase.userData.facadePart = 'base'; host.add(shopBase);
+    // A raised parapet panel on the roof front of every other shop, so
+    // the roofline varies from shop to shop instead of one flat line.
+    if (n % 2 === 0) {
+      const parapet = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.7, 8), facadeCorniceMat);
+      parapet.position.set(-6.15, h + 0.45, zc); parapet.userData.facadePart = 'parapet'; host.add(parapet);
+    }
     for (let j = 0; j < 2; j++) {
       const fz = zc - 5 + j * 10;
+      // A real framed window: a pale trim box proud of the wall, dark
+      // glass recessed behind it, and a sill under it. The glass no
+      // longer sits flush on the flat wall.
+      const trim = new THREE.Mesh(new THREE.BoxGeometry(0.16, 2.6, 4.1), facadeTrimMat);
+      trim.position.set(-6.03, 1.4, fz - 1.5); trim.userData.facadePart = 'trim'; host.add(trim);
       const glass = new THREE.Mesh(new THREE.PlaneGeometry(3.5, 2.2), glassMat);
-      glass.position.set(-6.08, 1.4, fz - 1.5); glass.rotation.y = Math.PI / 2; host.add(glass);
+      glass.position.set(-6.06, 1.4, fz - 1.5); glass.rotation.y = Math.PI / 2; glass.userData.facadePart = 'glass'; host.add(glass);
+      const sill = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.14, 4.1), facadeTrimMat);
+      sill.position.set(-6.02, 0.28, fz - 1.5); sill.userData.facadePart = 'trim'; host.add(sill);
+      const doorTrim = new THREE.Mesh(new THREE.BoxGeometry(0.16, 2.5, 1.4), facadeTrimMat);
+      doorTrim.position.set(-6.03, 1.25, fz + 2.5); doorTrim.userData.facadePart = 'trim'; host.add(doorTrim);
       const door = new THREE.Mesh(new THREE.BoxGeometry(0.1, 2.2, 1.0), doorMat);
       door.position.set(-6.05, 1.1, fz + 2.5); host.add(door);
       const awn = makeShopAwning(awnCols[(startIdx + n * 2 + j) % awnCols.length], shopNames[(startIdx + n * 2 + j) % shopNames.length]);
@@ -3826,6 +4245,28 @@ function buildQueensDrive(g) {
       const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), [mat, mat, roofMat, roofMat, mat, mat]);
       b.position.set(side * (8 + w / 2 + Math.random() * 2), h / 2, z + (Math.random() * 4 - 2));
       b.castShadow = true; g.add(b);
+      // Real depth on the road face: a proud cornice at the top, a dark
+      // base at the bottom, and a ground-floor window band with a pale
+      // trim frame and dark glass recessed behind it. The upper floors
+      // keep the framed-window texture. Footprint unchanged.
+      const qFaceX = b.position.x - side * (w / 2);
+      const qCornice = new THREE.Mesh(new THREE.BoxGeometry(w + 0.3, 0.3, d + 0.3), facadeCorniceMat);
+      qCornice.position.set(b.position.x, h + 0.12, b.position.z); qCornice.userData.facadePart = 'cornice'; g.add(qCornice);
+      const qBase = new THREE.Mesh(new THREE.BoxGeometry(w + 0.2, 1.0, d + 0.2), facadeBaseMat);
+      qBase.position.set(b.position.x, 0.5, b.position.z); qBase.userData.facadePart = 'base'; g.add(qBase);
+      const qTrim = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.7, w * 0.55), facadeTrimMat);
+      qTrim.position.set(qFaceX - side * 0.05, 2.1, b.position.z); qTrim.userData.facadePart = 'trim'; g.add(qTrim);
+      const qGlass = new THREE.Mesh(new THREE.PlaneGeometry(w * 0.55 - 0.5, 1.3), facadeGlassMat);
+      qGlass.position.set(qFaceX - side * 0.09, 2.1, b.position.z);
+      qGlass.rotation.y = side > 0 ? -Math.PI / 2 : Math.PI / 2; qGlass.userData.facadePart = 'glass'; g.add(qGlass);
+      const qSill = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.12, w * 0.55), facadeTrimMat);
+      qSill.position.set(qFaceX - side * 0.08, 1.2, b.position.z); qSill.userData.facadePart = 'trim'; g.add(qSill);
+      if (Math.random() < 0.3) {
+        const qAwn = makeShopAwning([0xc0392b, 0x2e6fb0, 0x2e7a4a, 0xc07a1a][Math.floor(Math.random() * 4)], null);
+        qAwn.position.set(qFaceX, 0, b.position.z);
+        qAwn.rotation.y = side > 0 ? -Math.PI / 2 : Math.PI / 2;
+        g.add(qAwn);
+      }
       if (Math.random() < 0.35) { const wt = makeWaterTower(); wt.position.set(b.position.x, h, b.position.z); g.add(wt); }
     }
   }
@@ -3858,6 +4299,11 @@ function buildQueensDrive(g) {
     wh.position.set(wx, 3, wz); wh.castShadow = true; g.add(wh);
     const wr = new THREE.Mesh(new THREE.BoxGeometry(18.4, 0.3, 12.4), stdMat({ color: 0x5a5a54, roughness: 0.95 }));
     wr.position.set(wx, 6.15, wz); g.add(wr);
+    const whCornice = new THREE.Mesh(new THREE.BoxGeometry(18.6, 0.25, 12.6), facadeCorniceMat);
+    whCornice.position.set(wx, 6.35, wz); whCornice.userData.facadePart = 'cornice'; g.add(whCornice);
+    const whFaceX = wx + (wx < 0 ? 9 : -9);
+    const whDoor = new THREE.Mesh(new THREE.BoxGeometry(0.15, 3.4, 4.5), stdMat({ color: 0x4a4a48, roughness: 0.9 }));
+    whDoor.position.set(whFaceX, 1.7, wz); whDoor.userData.facadePart = 'shopfrontDoor'; g.add(whDoor);
   }
 }
 // Brooklyn: attached brownstone rows with stoops and cornices - a
@@ -3883,6 +4329,12 @@ function buildBrooklynDrive(g) {
       house.position.set(hx, h / 2, z); house.castShadow = true; g.add(house);
       const cor = new THREE.Mesh(new THREE.BoxGeometry(5.3, 0.35, 6.5), corniceMat);
       cor.position.set(hx, h + 0.1, z); g.add(cor);
+      // A raised parapet on the roof front of every third house, so the
+      // row of brownstones does not run one flat roofline.
+      if ((Math.round(-z / 6.5) + (side > 0 ? 1 : 0)) % 3 === 0) {
+        const parapet = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.6, 5.3), facadeCorniceMat);
+        parapet.position.set(hx - side * 2.4, h + 0.4, z); parapet.userData.facadePart = 'parapet'; g.add(parapet);
+      }
       // Stoop: three steps up to the front door, facing the road.
       const fx = hx - side * 2.5;
       for (let s = 0; s < 3; s++) {
@@ -4009,6 +4461,14 @@ function buildTravelScene() {
   // lanes (the right lane ends at x 3.1) and clear of the lamps at
   // x +-5.2, so the lanes stay open and nothing sits in the road.
   const parkCols = [0xc0392b, 0x2e6fb0, 0xd8d8d8, 0x3a3a3a, 0xc07a1a, 0x5a7a3a];
+  // The walking player never stands in the travel scene (the drive
+  // owns the camera while it shows), and no walking collider list
+  // covers it, so these cars get no walking boxes: their boxes are
+  // recorded here for the driving collision check instead (see
+  // updateTravelDrive). Same shrunk sedan footprint as the trek cars,
+  // x +-0.825 around +-4.1 and z +-2.1 around the slot: the inner face
+  // sits at |x| 3.275, clear of the driving lane (|x| at most 3.0).
+  travelParkedBoxes = [];
   for (let z = -24; z >= -700; z -= 28) {
     for (const side of [-1, 1]) {
       if (Math.random() < 0.4) continue;
@@ -4016,6 +4476,7 @@ function buildTravelScene() {
       pc.position.set(side * 4.1, 0, z);
       pc.rotation.y = side > 0 ? Math.PI : 0;
       travelGroup.add(pc);
+      travelParkedBoxes.push({ x0: side * 4.1 - 0.825, z0: z - 2.1, x1: side * 4.1 + 0.825, z1: z + 2.1 });
     }
   }
   for (let z = -18; z >= -700; z -= 24) {
@@ -4031,6 +4492,7 @@ function buildTravelScene() {
   const driveCrowd = makeCrowd({ count: 10, lane: { axis: 'z', fixed: 5.6, min: -710, max: 0 } });
   const driveCrowd2 = makeCrowd({ count: 10, lane: { axis: 'z', fixed: -5.6, min: -710, max: 0 } });
   for (const p of [...driveCrowd, ...driveCrowd2]) { travelGroup.add(p.group); travelPedestrians.push(p); }
+  createChatterBubbles(travelGroup, travelChatterBubbles);
   // Buildings on both sides, scrolling past as the camera drives: varied
   // NYC skyscrapers, slab glass, setback, spired, tapered, brick with a
   // rooftop water tower, Art Deco crown, in blue glass, dark glass,
@@ -4053,12 +4515,19 @@ function buildTravelScene() {
       pick.group.position.set(bx, 0, bz);
       manhattanGroup.add(pick.group);
       // A shop awning on the ground floor of the lower buildings, facing
-      // the road, so the street reads as shops, not blank towers.
+      // the road, so the street reads as shops, not blank towers. The
+      // awning sits on the road face (not 4 m in from the centre, where
+      // it would hide inside a wide tower), with a real shopfront under
+      // it: framed glass and a door on the road face.
       if (pick.h < 14 && Math.random() < 0.6) {
         const awn = makeShopAwning([0xc0392b, 0x2e6fb0, 0x2e7a4a, 0xc07a1a][Math.floor(Math.random() * 4)], null);
-        awn.position.set(bx - side * 4, 0, bz);
+        awn.position.set(bx - side * (pick.w / 2), 0, bz);
         awn.rotation.y = side > 0 ? -Math.PI / 2 : Math.PI / 2;
         manhattanGroup.add(awn);
+        const front = makeRoadShopfront(4.4);
+        front.position.set(bx - side * (pick.w / 2), 0, bz);
+        front.rotation.y = side > 0 ? -Math.PI / 2 : Math.PI / 2;
+        manhattanGroup.add(front);
       }
     }
     // Street lights: a real cobra-head lamp every 42 m, alternating
@@ -4103,7 +4572,9 @@ function buildTravelScene() {
     const pump = new THREE.Mesh(new THREE.BoxGeometry(0.6, 1.2, 0.5), stdMat({ color: 0xd8d8d8, roughness: 0.5 }));
     pump.position.set(px, 0.6, pz + 1.5); manhattanGroup.add(pump);
   }
-  const gasSign = makeTextSprite('GAS', '#ffd166'); gasSign.scale.set(4, 1, 1); gasSign.position.set(-15, 5.6, -93); manhattanGroup.add(gasSign);
+  // GAS as a real board on the kiosk's road-facing wall, not floating text.
+  const gasBoard = makeWallBoard('GAS', '', 3.0, 1.0); gasBoard.name = 'wallBoard_GAS';
+  gasBoard.rotation.y = Math.PI / 2; gasBoard.position.set(-12.44, 1.8, -90); manhattanGroup.add(gasBoard);
   // Police station (east side, z = -200): a proper NYPD precinct, not a
   // plain block - a pale stone building on a dark base, an entrance
   // portico with columns and steps, glass double doors, a blue stripe, a
@@ -4134,7 +4605,10 @@ function buildTravelScene() {
     const door = new THREE.Mesh(new THREE.BoxGeometry(0.85, 2.2, 0.1), new THREE.MeshStandardMaterial({ color: 0x2a4a6a, roughness: 0.2, metalness: 0.4 }));
     door.position.set(15 + dx, 2.1, -196.9); manhattanGroup.add(door);
   }
-  const policeSign = makeTextSprite('POLICE', '#7fb0ff'); policeSign.scale.set(5, 1.1, 1); policeSign.position.set(15, 8.6, -196.8); manhattanGroup.add(policeSign);
+  // POLICE as a real board on the station's south wall, above the
+  // portico and under the blue stripe, not floating text.
+  const policeBoard = makeWallBoard('POLICE', '', 4.5, 1.2); policeBoard.name = 'wallBoard_POLICE';
+  policeBoard.position.set(15, 5.5, -196.94); manhattanGroup.add(policeBoard);
   // US flag on a pole in front of the station.
   const policeFlagPole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.09, 8, 8), stdMat({ color: 0x8a8a86, metalness: 0.7, roughness: 0.4 }));
   policeFlagPole.position.set(11, 4, -196); manhattanGroup.add(policeFlagPole);
@@ -4173,7 +4647,10 @@ function buildTravelScene() {
     const win = new THREE.Mesh(new THREE.PlaneGeometry(0.9, 1.1), new THREE.MeshStandardMaterial({ color: 0x2a3a4a, roughness: 0.3, metalness: 0.3, emissive: 0xffd166, emissiveIntensity: 0.15 }));
     win.position.set(-21.5 + i * 2.2, 2.8, -316.9); manhattanGroup.add(win);
   }
-  const barracksSign = makeTextSprite('NAVY BARRACKS', '#ffd166'); barracksSign.scale.set(6, 1.2, 1); barracksSign.position.set(-16, 6.4, -316.8); manhattanGroup.add(barracksSign);
+  // NAVY BARRACKS as a real board on the barracks' south wall, above
+  // the windows and under the roof, not floating text.
+  const barracksBoard = makeWallBoard('NAVY BARRACKS', '', 6.0, 1.2); barracksBoard.name = 'wallBoard_NAVY_BARRACKS';
+  barracksBoard.position.set(-16, 4.2, -316.94); manhattanGroup.add(barracksBoard);
   // Guard tower at the corner of the yard.
   for (const [lx, lz] of [[-0.8, -0.8], [0.8, -0.8], [-0.8, 0.8], [0.8, 0.8]]) {
     const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 3.4, 8), stdMat({ color: 0x3a3a30, roughness: 0.9 }));
@@ -4236,7 +4713,10 @@ function buildTravelScene() {
     car.position.set(oncoming ? -2.2 : 2.2, 0, -20 - i * 80 - Math.random() * 20);
     if (!oncoming) car.rotation.y = Math.PI;
     travelGroup.add(car);
-    travelCars.push({ group: car, speed: oncoming ? 14 : -4 });
+    // Indicator lamps and signal state: a travel car signals before
+    // it changes lanes and honks when the player is in its way.
+    addCarIndicators(car);
+    travelCars.push({ group: car, speed: oncoming ? 14 : -4, oncoming, baseX: oncoming ? -2.2 : 2.2, signal: null, phase: null, phaseUntil: 0, driftFrom: 0, driftTo: 0, nextSignal: 2 + Math.random() * 4, honkAt: 0 });
   }
   // Zama HQ tower on the long drive (east side, z = -450): a tall dark
   // tower with a gold ZAMA sign, so the drive passes the Zama place on
@@ -4244,7 +4724,10 @@ function buildTravelScene() {
   const zamaTowerMat = new THREE.MeshStandardMaterial({ color: 0x1a1d20, roughness: 0.4, metalness: 0.6 });
   const zamaTower = new THREE.Mesh(new THREE.BoxGeometry(9, 26, 8), zamaTowerMat);
   zamaTower.position.set(16, 13, -450); zamaTower.castShadow = true; manhattanGroup.add(zamaTower);
-  const zamaSign = makeTextSprite('ZAMA', '#ffd166'); zamaSign.scale.set(6, 1.4, 1); zamaSign.position.set(16, 28, -446); manhattanGroup.add(zamaSign);
+  // ZAMA as a real board high on the tower's south wall, not floating
+  // text above the roof.
+  const zamaBoard = makeWallBoard('ZAMA', '', 5.0, 1.4); zamaBoard.name = 'wallBoard_ZAMA';
+  zamaBoard.position.set(16, 24, -445.94); manhattanGroup.add(zamaBoard);
   const gas2Kiosk = new THREE.Mesh(new THREE.BoxGeometry(5, 3, 4), whiteFacadeMat(3, 1, 0.3));
   gas2Kiosk.position.set(-15, 1.5, -560); manhattanGroup.add(gas2Kiosk);
   const gas2Canopy = new THREE.Mesh(new THREE.BoxGeometry(9, 0.3, 7), stdMat({ color: 0x2e6fb0, roughness: 0.7 }));
@@ -4255,7 +4738,9 @@ function buildTravelScene() {
     const pump = new THREE.Mesh(new THREE.BoxGeometry(0.6, 1.2, 0.5), stdMat({ color: 0xd8d8d8, roughness: 0.5 }));
     pump.position.set(px, 0.6, pz + 1.5); manhattanGroup.add(pump);
   }
-  const gas2Sign = makeTextSprite('GAS', '#ffd166'); gas2Sign.scale.set(4, 1, 1); gas2Sign.position.set(-15, 5.6, -563); manhattanGroup.add(gas2Sign);
+  // GAS as a real board on the second kiosk's road-facing wall.
+  const gas2Board = makeWallBoard('GAS', '', 3.0, 1.0); gas2Board.name = 'wallBoard_GAS2';
+  gas2Board.rotation.y = Math.PI / 2; gas2Board.position.set(-12.44, 1.8, -560); manhattanGroup.add(gas2Board);
   // The other parts of New York, one dressing group each (only the
   // destination's group shows on any drive - see applyDriveArea).
   buildUpstateDrive(driveAreaGroups.upstate);
@@ -4263,13 +4748,16 @@ function buildTravelScene() {
   buildBrooklynDrive(driveAreaGroups.brooklyn);
   buildBridgeDrive(driveAreaGroups.bridge);
   // The area sign at the start of the road names the part of New
-  // York this drive crosses (applyDriveArea sets its text per trip).
-  driveAreaSign = makeTextSprite('MANHATTAN', '#ffd166');
+  // York this drive crosses (applyDriveArea sets its text per trip):
+  // a real board on posts across the road, like a highway sign, not
+  // floating text. driveAreaSign stays the board's face mesh, so the
+  // texture swap in applyDriveArea keeps working.
+  const areaBoardGroup = makePostBoard('MANHATTAN', '', 10, 2.4, 5.4);
+  areaBoardGroup.position.set(0, 5.4, -30);
+  driveAreaSign = areaBoardGroup.userData.face;
   driveAreaSign.name = 'driveAreaSign';
-  driveAreaSign.scale.set(10, 2.4, 1);
-  driveAreaSign.position.set(0, 5.4, -30);
   driveAreaSign.userData.areaName = 'MANHATTAN';
-  travelGroup.add(driveAreaSign);
+  travelGroup.add(areaBoardGroup);
   // Sync the window glow to the current time of day (the scene is built
   // lazily on the first drive, so the materials start at the build-time
   // value and need one sync).
@@ -4467,7 +4955,9 @@ export function openCityMap(fromKey, preselectKey) {
   // No map during a drive, a home scene, or the on-foot trek: the
   // walk is the mission and cannot be skipped, and closing the map
   // mid-trek used to kill the trek (street hidden, guide gone).
-  if (travelActive || trekActive || window.__lsHomeActive) return;
+  // No map during the drive-out either: the exit phase is atomic, he
+  // drives out of the lot first and picks a destination before it.
+  if (travelActive || trekActive || window.__lsHomeActive || lotExitActive) return;
   mapFromKey = fromKey || currentPlaceKey;
   if (preselectKey) mapSelectedKey = preselectKey;
   else if (!mapSelectedKey || !TRAVEL_PLACES[mapSelectedKey] || mapSelectedKey === mapFromKey) mapSelectedKey = pendingMission ? pendingMission.key : MISSION_PLACE[state.mission];
@@ -4505,22 +4995,18 @@ export function openCityMap(fromKey, preselectKey) {
       if (isTrekLeg(key)) startTrek(key, arriveAt(key));
       else {
         // The drive starts where the car is parked: at a mission lot
-        // he is seated in the parked car first and the drive leaves
-        // from the lot, instead of the car vanishing and the drive
-        // starting from nowhere. (At the arrival lot he is already
-        // seated in the car - see getInParkedCar.)
-        // The seated beat is held long enough to be seen (2.2 s, with
-        // a "Leaving ..." toast): at 900 ms the live check never saw
-        // it, and at the arrival lot there was no beat at all - the
-        // seated view sat behind the map overlay and Drive cut
-        // straight to the road. Now every path shows him in the car
-        // at the lot first, then the road.
+        // he is seated in the parked car first and drives out of the
+        // lot himself, and only at the gate does the road drive take
+        // over. The car never jumps straight onto the road. (At the
+        // arrival lot he is already seated in the car - see
+        // getInParkedCar.) The destination he picked is kept, and the
+        // trip starts from where he actually is.
         const lotCar = departureLotCar();
         if (lotCar) {
           // He may be inside the valve room (Mission 1 ends there):
           // stepping out to the car leaves the room behind, and the
           // drive clears the flag anyway - clear it now so a get-out
-          // during the beat cannot clamp him into the room's bounds.
+          // during the exit cannot clamp him into the room's bounds.
           inValveRoom = false;
           // The lot is the current place's mission lot (a revisit to
           // a finished mission parks there), else the current
@@ -4530,13 +5016,11 @@ export function openCityMap(fromKey, preselectKey) {
           const p = PARKING[depMission];
           const out = (p && p.driveSpawn) || { x: lotCar.position.x - 1.5, z: lotCar.position.z, yaw: 0 };
           seatPlayerInParkedCar(lotCar, out, null, { quiet: true });
-          toast('Leaving ' + TRAVEL_PLACES[mapFromKey].name + '...');
-          setTimeout(() => { if (!travelActive) startTravelDrive(key, arriveAt(key)); }, 2200);
+          beginLotExitDrive(key, arriveAt(key));
         } else if (parkedSeatActive) {
-          // Already seated at the arrival lot: hold the seated view
-          // for the same beat so the departure is seen, not skipped.
-          toast('Leaving ' + TRAVEL_PLACES[mapFromKey].name + '...');
-          setTimeout(() => { if (!travelActive) startTravelDrive(key, arriveAt(key)); }, 2200);
+          // Already seated at the arrival lot: drive out of the lot
+          // himself, then the road.
+          beginLotExitDrive(key, arriveAt(key));
         } else startTravelDrive(key, arriveAt(key));
       }
     };
@@ -4750,13 +5234,15 @@ function hideDriveHood() { if (driveHoodEl) driveHoodEl.style.display = 'none'; 
 // steering wheel in front of you). The hood overlay only shows in the
 // chase view; in-car you see the real hood.
 function toggleDriveView() {
+  // During the drive-out the exit phase owns the view (same toggle).
+  if (lotExitActive) { toggleLotExitView(); return; }
   driveView = driveView === 'chase' ? 'incar' : 'chase';
   const b = document.getElementById('driveViewBtn');
   if (b) b.textContent = driveView === 'chase' ? 'View: 3rd person (C)' : 'View: In-car (C)';
   if (driveView === 'incar') hideDriveHood(); else if (travelActive) showDriveHood();
 }
-// On-screen drive controls: GAS and BRAKE pedals (hold), a View button
-// and a Skip button. The pedals sit bottom-right, clear of the W/A/S/D
+// On-screen drive controls: GAS and BRAKE pedals (hold), a View button,
+// a Horn button (H), and a Skip button. The pedals sit bottom-right,
 // pad on the left and the camera buttons.
 function showDriveControls() {
   if (!driveControlsEl) {
@@ -4767,6 +5253,7 @@ function showDriveControls() {
       '<button id="driveGasBtn" type="button" style="position:absolute;right:18px;bottom:170px;width:96px;height:96px;border-radius:50%;background:#2e7a4a;color:#fff;font-size:15px;font-weight:bold;border:3px solid #4a9a6a;pointer-events:auto;touch-action:none;">GAS</button>'
       + '<button id="driveBrakeBtn" type="button" style="position:absolute;right:132px;bottom:180px;width:80px;height:80px;border-radius:50%;background:#8a2a2a;color:#fff;font-size:14px;font-weight:bold;border:3px solid #b04a4a;pointer-events:auto;touch-action:none;">BRAKE</button>'
       + '<button id="driveViewBtn" type="button" style="position:absolute;right:18px;top:120px;padding:10px 14px;font-size:14px;font-weight:bold;background:#22303a;color:#e8eef2;border:1px solid #3a4a58;border-radius:8px;pointer-events:auto;">View: 3rd person (C)</button>'
+      + '<button id="driveHornBtn" type="button" style="position:absolute;right:18px;top:176px;padding:10px 14px;font-size:14px;font-weight:bold;background:#22303a;color:#e8eef2;border:1px solid #3a4a58;border-radius:8px;pointer-events:auto;">Horn (H)</button>'
       + '<button id="driveSkipBtn" type="button" style="position:absolute;right:18px;top:64px;padding:10px 14px;font-size:14px;background:#22303a;color:#e8eef2;border:1px solid #3a4a58;border-radius:8px;pointer-events:auto;">Skip drive</button>';
     document.body.appendChild(driveControlsEl);
     const hold = (el, on, off) => {
@@ -4778,7 +5265,8 @@ function showDriveControls() {
     hold(document.getElementById('driveGasBtn'), () => { drivePedalGas = true; }, () => { drivePedalGas = false; });
     hold(document.getElementById('driveBrakeBtn'), () => { drivePedalBrake = true; }, () => { drivePedalBrake = false; });
     document.getElementById('driveViewBtn').onclick = () => toggleDriveView();
-    document.getElementById('driveSkipBtn').onclick = () => { if (travelActive) endTravelDrive(); };
+    document.getElementById('driveHornBtn').onclick = () => { try { sfxHorn(1); } catch (e) { /* horn is decoration */ } };
+    document.getElementById('driveSkipBtn').onclick = () => { if (lotExitActive) finishLotExitDrive(); else if (travelActive) endTravelDrive(); };
   }
   driveControlsEl.style.display = 'block';
   const vb = document.getElementById('driveViewBtn');
@@ -4787,6 +5275,228 @@ function showDriveControls() {
 function hideDriveControls() {
   if (driveControlsEl) driveControlsEl.style.display = 'none';
   drivePedalGas = false; drivePedalBrake = false;
+}
+
+// ---------- Driving out of the lot ----------
+// Every drive starts from where the player actually is: picking a
+// destination on the map never jumps the car straight onto the road.
+// The player drives the car out of the place he is in himself (the
+// arrival lot, a mission yard, or the station pull-off for the
+// rental), and only when he reaches the green DRIVE OUT gate does
+// the road drive take over. Bounds and gate live in the car's own
+// (local) coordinates, so the station car (inside stationGroup, z
+// +300) and the lot cars (at the scene root) share the same code.
+let lotExitActive = false, lotExitToKey = null, lotExitOnArrive = null;
+let lotExitCar = null, lotExitSpeed = 0, lotExitYaw = 0, lotExitX = 0, lotExitZ = 0;
+let lotExitBounds = null, lotExitGate = null, lotExitGateMesh = null, lotExitIsRental = false;
+let lotExitView = 'chase';
+let lotExitKeys = {};
+let lotExitKeyHandler = null, lotExitKeyUpHandler = null;
+const LOT_EXIT_MAX_SPEED = 6, LOT_EXIT_REVERSE_MAX = 3, LOT_EXIT_STEER = 1.6;
+function beginLotExitDrive(toKey, onArrive, opts) {
+  // No car to drive out in (a Skip arrival with no lot car): the road
+  // drive starts as before. There is nothing to drive out of, so this
+  // is the one case where the trip still begins on the road.
+  if (!parkedSeatActive || !parkedSeat || !parkedSeat.car || lotExitActive || travelActive) {
+    if (!travelActive) startTravelDrive(toKey, onArrive);
+    return;
+  }
+  const o = opts || {};
+  const car = parkedSeat.car;
+  const startX = car.position.x, startZ = car.position.z;
+  // Bounds in the car's own (local) coordinates: the walk bounds of
+  // the place he is in, shrunk a metre so the car never clips the
+  // building face, and widened to hold the car where it stands (the
+  // bridge lot sits outside the narrow bridge walk bounds).
+  let b;
+  if (o.bounds) b = { x: [o.bounds.x[0], o.bounds.x[1]], z: [o.bounds.z[0], o.bounds.z[1]] };
+  else {
+    const cb = (camBounds && camBounds.x && camBounds.z) ? camBounds : { x: [startX - 8, startX + 8], z: [startZ - 8, startZ + 8] };
+    b = { x: [cb.x[0] + 1, cb.x[1] - 1], z: [cb.z[0] + 1, cb.z[1] - 1] };
+  }
+  // The walk bounds do not always describe the place the car is in:
+  // at the arrival lot, before Mission 1 starts, resetView leaves the
+  // station view behind (z 294-314) while the lot car sits at z 2. A
+  // gate at the far edge of that box would be hundreds of metres
+  // away, so the car would never reach it. When the car stands well
+  // outside the box, the box is stale for this scene: drive out of a
+  // small box around the car instead, gate at its edge.
+  const TOL = 3;
+  if (startX < b.x[0] - TOL || startX > b.x[1] + TOL || startZ < b.z[0] - TOL || startZ > b.z[1] + TOL) {
+    b = { x: [startX - 8, startX + 8], z: [startZ - 8, startZ + 8] };
+  } else {
+    b.x[0] = Math.min(b.x[0], startX - 2); b.x[1] = Math.max(b.x[1], startX + 2);
+    b.z[0] = Math.min(b.z[0], startZ - 2); b.z[1] = Math.max(b.z[1], startZ + 2);
+  }
+  const dir = o.dir || 1; // 1: out through the south edge, -1: out through the north edge
+  const edge = dir === 1 ? b.z[1] : b.z[0];
+  const gate = o.gate || { x: startX, z: edge };
+  lotExitToKey = toKey; lotExitOnArrive = onArrive;
+  lotExitCar = car;
+  lotExitIsRental = !!o.isRental;
+  lotExitBounds = b;
+  lotExitGate = { x: gate.x, z: gate.z, dir: dir, edge: edge };
+  lotExitX = startX; lotExitZ = startZ;
+  lotExitYaw = car.rotation.y || 0;
+  lotExitSpeed = 0; lotExitView = 'chase';
+  lotExitKeys = {};
+  // The gate: two glowing posts and a DRIVE OUT board at the lot
+  // edge, so the way out is visible from the driver's seat.
+  try {
+    const g = new THREE.Group();
+    g.name = 'lotExitGate';
+    const postMat = new THREE.MeshStandardMaterial({ color: 0x2e7a4a, emissive: 0x2e7a4a, emissiveIntensity: 0.7, roughness: 0.6 });
+    for (const px of [-1.6, 1.6]) {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.25, 3.2, 0.25), postMat);
+      post.position.set(px, 1.6, 0); g.add(post);
+    }
+    const label = new THREE.Sprite(new THREE.SpriteMaterial({ map: signTexture('DRIVE OUT', '#1a2a44', '#ffd166', ''), transparent: true, depthWrite: false }));
+    label.scale.set(4.8, 1.2, 1); label.position.set(0, 3.6, 0); g.add(label);
+    g.position.set(gate.x, 0, gate.z);
+    const parent = car.parent || scene;
+    parent.add(g);
+    lotExitGateMesh = g;
+  } catch (e) { lotExitGateMesh = null; /* gate is decoration */ }
+  // Keys are caught in the capture phase and stopped, so W while
+  // seated never steps him back out of the car and H never opens the
+  // home chooser. The act's own key handler also stands aside while
+  // the exit phase runs (see the lotExitActive guard there).
+  lotExitKeyHandler = (e) => {
+    if (!lotExitActive) return;
+    const k = (e.key || '').toLowerCase();
+    if (k === 'w' || k === 'a' || k === 's' || k === 'd' || k === 'c' || k === 'h' || k === 'm' || k === 'escape') {
+      try { e.stopPropagation(); } catch (err) { /* ignore */ }
+      try { e.preventDefault(); } catch (err) { /* ignore */ }
+    }
+    if (k === 'escape') { finishLotExitDrive(); return; }
+    if (k === 'c' && !e.repeat) { toggleLotExitView(); return; }
+    if (k === 'h' && !e.repeat) { try { sfxHorn(1); } catch (err) { /* horn is decoration */ } return; }
+    if (k === 'w' || k === 'a' || k === 's' || k === 'd') lotExitKeys[k] = true;
+  };
+  lotExitKeyUpHandler = (e) => {
+    const k = (e.key || '').toLowerCase();
+    if (k === 'w' || k === 'a' || k === 's' || k === 'd') lotExitKeys[k] = false;
+  };
+  addEventListener('keydown', lotExitKeyHandler, true);
+  addEventListener('keyup', lotExitKeyUpHandler, true);
+  // The banner names the trip and how to drive out of it. The gate
+  // sits behind the car in the lots (the car faces the building), so
+  // there it is a reverse-out; at the station the gate is ahead, so
+  // it is a drive straight out.
+  const to = TRAVEL_PLACES[toKey];
+  const destName = to ? to.name : 'your destination';
+  const fx = Math.sin(lotExitYaw), fz = Math.cos(lotExitYaw);
+  const gx = gate.x - startX, gz = gate.z - startZ;
+  const gl = Math.hypot(gx, gz) || 1;
+  const ahead = (fx * gx + fz * gz) / gl;
+  const how = ahead >= 0 ? 'hold W to drive out' : 'hold S to reverse out';
+  lotExitActive = true;
+  try { showDriveControls(); } catch (e) { /* controls are best effort */ }
+  try { showGetOutButton(); } catch (e) { /* button is best effort */ }
+  try { showActionBanner('Driving out to ' + destName + ' - ' + how + ', A/D to steer. Reach the green DRIVE OUT gate to join the road. H to honk, Esc or Skip to go straight to the road.'); } catch (e) { /* banner is best effort */ }
+  try { toast('Drive out of the lot yourself - reach the green gate to join the road to ' + destName + '.'); } catch (e) { /* toast is best effort */ }
+}
+function updateLotExitDrive(dt, t) {
+  if (!lotExitActive) return;
+  // Stepped out of the car mid-exit (door click or Get out): the exit
+  // is off, he is on foot again at the lot, and the Map button is
+  // still there to pick a destination again.
+  if (!parkedSeatActive || !lotExitCar) { cancelLotExitDrive(); return; }
+  const gas = lotExitKeys['w'] || drivePedalGas;
+  const brake = lotExitKeys['s'] || drivePedalBrake;
+  const steer = (lotExitKeys['d'] ? 1 : 0) - (lotExitKeys['a'] ? 1 : 0);
+  if (gas) lotExitSpeed = Math.min(LOT_EXIT_MAX_SPEED, lotExitSpeed + 6 * dt);
+  else if (brake) {
+    if (lotExitSpeed > 0) lotExitSpeed = Math.max(0, lotExitSpeed - 10 * dt);
+    else lotExitSpeed = Math.max(-LOT_EXIT_REVERSE_MAX, lotExitSpeed - 6 * dt);
+  } else if (lotExitSpeed > 0) lotExitSpeed = Math.max(0, lotExitSpeed - 4 * dt);
+  else if (lotExitSpeed < 0) lotExitSpeed = Math.min(0, lotExitSpeed + 4 * dt);
+  // Steering turns the car: D is always screen-right, and reversing
+  // flips the sense, like a real car. No creep in the lot: the car
+  // only moves when he drives it, so it never rolls into the gate
+  // on its own.
+  if (lotExitSpeed !== 0) {
+    lotExitYaw -= steer * LOT_EXIT_STEER * dt * (lotExitSpeed > 0 ? 1 : -1) * Math.min(1, Math.abs(lotExitSpeed) / 3);
+  }
+  const fx = Math.sin(lotExitYaw), fz = Math.cos(lotExitYaw);
+  const b = lotExitBounds;
+  lotExitX = Math.max(b.x[0], Math.min(b.x[1], lotExitX + fx * lotExitSpeed * dt));
+  lotExitZ = Math.max(b.z[0], Math.min(b.z[1], lotExitZ + fz * lotExitSpeed * dt));
+  try {
+    lotExitCar.position.set(lotExitX, 0, lotExitZ);
+    lotExitCar.rotation.y = lotExitYaw;
+  } catch (e) { /* car is best effort */ }
+  // Camera: chase behind the car, or in-car from the driver's seat.
+  try {
+    const wp = new THREE.Vector3();
+    lotExitCar.getWorldPosition(wp);
+    const q = new THREE.Quaternion();
+    lotExitCar.getWorldQuaternion(q);
+    const wf = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
+    if (lotExitView === 'incar' && lotExitCar.userData.headPos) {
+      const head = lotExitCar.localToWorld(lotExitCar.userData.headPos.clone());
+      camera.position.set(head.x, head.y, head.z);
+      camera.lookAt(head.x + wf.x * 20, 1.0, head.z + wf.z * 20);
+    } else {
+      camera.position.set(wp.x - wf.x * 5.5, 2.8, wp.z - wf.z * 5.5);
+      camera.lookAt(wp.x + wf.x * 8, 1.2, wp.z + wf.z * 8);
+    }
+  } catch (e) { /* camera is best effort */ }
+  updateDoorSwing(dt);
+  if (mission2.visible) { try { updateGuardPatrol(t, dt); } catch (e) { /* guards are best effort */ } }
+  // Reached the gate: the lot is behind him, the road takes over.
+  const g = lotExitGate;
+  if (g && ((g.dir === 1 && lotExitZ >= g.edge - 0.5) || (g.dir === -1 && lotExitZ <= g.edge + 0.5))) {
+    finishLotExitDrive();
+  }
+}
+function toggleLotExitView() {
+  lotExitView = lotExitView === 'chase' ? 'incar' : 'chase';
+  const b = document.getElementById('driveViewBtn');
+  if (b) b.textContent = lotExitView === 'chase' ? 'View: 3rd person (C)' : 'View: In-car (C)';
+  hideDriveHood();
+}
+function endLotExitPhase() {
+  lotExitActive = false;
+  lotExitKeys = {};
+  if (lotExitKeyHandler) { removeEventListener('keydown', lotExitKeyHandler, true); lotExitKeyHandler = null; }
+  if (lotExitKeyUpHandler) { removeEventListener('keyup', lotExitKeyUpHandler, true); lotExitKeyUpHandler = null; }
+  if (lotExitGateMesh) {
+    try { (lotExitGateMesh.parent || scene).remove(lotExitGateMesh); } catch (e) { /* gate is decoration */ }
+    lotExitGateMesh = null;
+  }
+  lotExitGate = null; lotExitBounds = null;
+  lotExitToKey = null; lotExitOnArrive = null;
+  lotExitCar = null; lotExitIsRental = false;
+  lotExitSpeed = 0;
+}
+function finishLotExitDrive() {
+  if (!lotExitActive) return;
+  const toKey = lotExitToKey, onArrive = lotExitOnArrive;
+  const wasRental = lotExitIsRental;
+  const car = lotExitCar;
+  endLotExitPhase();
+  try { hideDriveHood(); } catch (e) { /* hood is best effort */ }
+  try { hideActionBanner(); } catch (e) { /* banner is best effort */ }
+  // The station rental only leaves the platform now: he has driven
+  // it out himself, and the road drive takes the same car from the
+  // gate. The driver's seat comes out first - the road drive seats
+  // him again in the same car.
+  if (wasRental && car) {
+    try { if (parkedSeatActive) getOutOfParkedCar(); } catch (e) { /* seat is best effort */ }
+    try { disposeStationRental(); } catch (e) { /* rental is best effort */ }
+  }
+  startTravelDrive(toKey, onArrive);
+}
+function cancelLotExitDrive() {
+  if (!lotExitActive) return;
+  endLotExitPhase();
+  try { hideDriveControls(); } catch (e) { /* controls are best effort */ }
+  try { hideActionBanner(); } catch (e) { /* banner is best effort */ }
+  try { hideGetOutButton(); } catch (e) { /* button is best effort */ }
+  // He stepped out at the lot: the drive is off, he is on foot
+  // again, and the destination he picked stays his until he picks
+  // another. The car stays where he left it.
 }
 
 // The drive itself: hide the missions, show the road, and drive the
@@ -4879,6 +5589,16 @@ function startTravelDrive(toKey, onArrive) {
   // at the substation control room (Mission 2 arrival trap).
   inValveRoom = false;
   travelT = 0; travelOnArrive = onArrive; travelToKey = toKey;
+  // Fresh traffic state for this trip: the scene is shared across
+  // drives, so a signal or honk cooldown from the last trip must not
+  // carry over. Cars start in their own lanes, indicators dark, and
+  // the first lane-change signal comes 2-6 s into the drive.
+  for (const c of travelCars) {
+    c.signal = null; c.phase = null; c.phaseUntil = 0;
+    c.nextSignal = 2 + Math.random() * 4; c.honkAt = 0;
+    c.group.position.x = c.baseX;
+    updateCarSignal(c, 0);
+  }
   travelMiles = getMiles(mapFromKey, toKey);
   // A same-place leg (the rental hop from the Rondout platform to the
   // water facility, reservoir to reservoir) is a real short drive, not a
@@ -4970,6 +5690,11 @@ function startTravelDrive(toKey, onArrive) {
     const k = (e.key || '').toLowerCase();
     if (k === 'escape') { endTravelDrive(); return; }
     if (k === 'c') { toggleDriveView(); return; }
+    // Horn: H honks the car horn, one short honk per press (key
+    // repeat does not re-honk). The H key is free during a drive:
+    // the home chooser's H is guarded by __lsHomeActive /
+    // __lsTravelActive, so it never fires here.
+    if (k === 'h' && !e.repeat) { try { sfxHorn(1); } catch (e) { /* horn is decoration */ } return; }
     if (k === 'w' || k === 'a' || k === 's' || k === 'd') driveKeys[k] = true;
   };
   driveKeyUpHandler = (e) => {
@@ -4987,14 +5712,15 @@ function updateDriveBanner() {
   const left = Math.max(0, Math.round(travelMiles * (1 - travelT / travelDur)));
   if (left === travelLastMilesShown) return;
   travelLastMilesShown = left;
-  if (travelRental) showActionBanner('Driving the rental car to the water facility - ' + left + ' miles to go. Hold W to drive, S to brake or reverse, A/D to steer, C to switch view, Esc or Skip to arrive.');
-  else showActionBanner('Driving your ' + car.name + ' to ' + to.name + ' - ' + left + ' miles to go. Hold W to drive, S to brake or reverse, A/D to steer, C to switch view, Esc or Skip to arrive.');
+  if (travelRental) showActionBanner('Driving the rental car to the water facility - ' + left + ' miles to go. Hold W to drive, S to brake or reverse, A/D to steer, C to switch view, H to honk, Esc or Skip to arrive.');
+  else showActionBanner('Driving your ' + car.name + ' to ' + to.name + ' - ' + left + ' miles to go. Hold W to drive, S to brake or reverse, A/D to steer, C to switch view, H to honk, Esc or Skip to arrive.');
 }
 function endTravelDrive() {
   if (!travelActive) return;
   travelActive = false; window.__lsTravelActive = false;
   try { if (travelWatchdog) clearInterval(travelWatchdog); } catch (e) { /* ignore */ }
   travelWatchdog = null;
+  hideChatter(travelChatterBubbles); travelChatter.picks = []; travelChatter.timer = 0;
   if (travelGroup) travelGroup.visible = false;
   hideDriveHood();
   hideActionBanner();
@@ -5085,7 +5811,38 @@ function updateTravelDrive(dt, t) {
   driveCarX = Math.max(-DRIVE_STEER_MAX, Math.min(DRIVE_STEER_MAX, driveCarX + steer * DRIVE_STEER_SPEED * dt));
   const zoomDist = getZoom();
   if (driveCar) {
-    driveCar.position.z = Math.min(10, Math.max(-DRIVE_ROAD_LEN + 10, driveCar.position.z - driveSpeed * dt));
+    // Parked cars are solid to the driven car too: if the next step
+    // forward would push the car's nose across a parked car's near
+    // face while the footprints overlap in x, stop at that face with
+    // a soft thud instead of driving through it. Only boxes ahead of
+    // the nose and within 30 m are tested, so the check stays cheap.
+    // Reverse and steering away still work, so he can back out or
+    // steer around; the drive still ends on its clock, so a pinned
+    // car can never soft-lock the trip. A box alongside or behind
+    // the nose is not a forward hit and never moves the car.
+    if (driveSpeed > 0) {
+      const noseZ = driveCar.position.z - 2.2;
+      const nextNoseZ = noseZ - driveSpeed * dt;
+      let hitBox = null;
+      for (const b of travelParkedBoxes) {
+        if (b.z1 >= noseZ || b.z1 < noseZ - 30) continue;
+        if (nextNoseZ >= b.z1) continue;
+        if (driveCarX + 0.925 <= b.x0 || driveCarX - 0.925 >= b.x1) continue;
+        hitBox = b; break;
+      }
+      if (hitBox) {
+        driveCar.position.z = hitBox.z1 + 2.2;
+        driveSpeed = 0;
+        if (t - travelThudAt > 0.8) {
+          travelThudAt = t;
+          try { sfxThud(); } catch (e) { /* thud is decoration */ }
+        }
+      } else {
+        driveCar.position.z = Math.min(10, Math.max(-DRIVE_ROAD_LEN + 10, driveCar.position.z - driveSpeed * dt));
+      }
+    } else {
+      driveCar.position.z = Math.min(10, Math.max(-DRIVE_ROAD_LEN + 10, driveCar.position.z - driveSpeed * dt));
+    }
     driveCar.position.x = driveCarX;
     // Nose tips toward the steering direction, so the steer reads.
     driveCar.rotation.y = Math.PI - steer * 0.12;
@@ -5116,8 +5873,47 @@ function updateTravelDrive(dt, t) {
     c.group.position.z += c.speed * dt;
     if (c.group.position.z > 10) c.group.position.z = -710;
     if (c.group.position.z < -720) c.group.position.z = 0;
+    // Indicators: a car about to change lanes signals first (1.5 s
+    // of blinking on the turning side), then drifts across, then
+    // drifts back, and the signal goes off. The signalled side
+    // matches the drift: the car's left is local +x, so the world
+    // drift is the side times cos(rotation.y). A car never drifts
+    // out of the road.
+    if (!c.signal && travelT >= c.nextSignal) {
+      const side = Math.random() < 0.5 ? 'left' : 'right';
+      const dx = (side === 'left' ? 1 : -1) * Math.cos(c.group.rotation.y) * 0.7;
+      c.signal = side; c.phase = 'signal'; c.phaseUntil = travelT + 1.5;
+      c.driftFrom = c.group.position.x; c.driftTo = c.baseX + dx;
+    } else if (c.signal) {
+      if (c.phase === 'signal' && travelT >= c.phaseUntil) { c.phase = 'drift'; c.phaseUntil = travelT + 1.5; }
+      else if (c.phase === 'drift') {
+        const k = Math.min(1, 1 - (c.phaseUntil - travelT) / 1.5);
+        c.group.position.x = c.driftFrom + (c.driftTo - c.driftFrom) * k;
+        if (travelT >= c.phaseUntil) { c.phase = 'return'; c.phaseUntil = travelT + 1.5; c.driftFrom = c.group.position.x; }
+      } else if (c.phase === 'return') {
+        const k = Math.min(1, 1 - (c.phaseUntil - travelT) / 1.5);
+        c.group.position.x = c.driftFrom + (c.baseX - c.driftFrom) * k;
+        if (travelT >= c.phaseUntil) { c.group.position.x = c.baseX; c.signal = null; c.phase = null; c.nextSignal = travelT + 6 + Math.random() * 8; }
+      }
+    }
+    updateCarSignal(c, t);
+    // Honk: the player's car in this car's way, or close ahead of
+    // it. Oncoming cars honk at a player in their lane within 30 m;
+    // cars ahead honk at a slow player right in front of them within
+    // 15 m. The same horn as the player's, quieter and more distant,
+    // one honk per car per 10 s, so it stays occasional.
+    if (driveCar && travelT >= (c.honkAt || 0)) {
+      const pz = driveCar.position.z;
+      const gap = c.oncoming ? pz - c.group.position.z : c.group.position.z - pz;
+      const range = c.oncoming ? 30 : 15;
+      if (gap > 0 && gap < range && Math.abs(c.group.position.x - driveCarX) < 1.8) {
+        try { sfxHorn(0.35); } catch (e) { /* horn is decoration */ }
+        c.honkAt = travelT + 10;
+      }
+    }
   }
   for (const p of travelPedestrians) updatePedestrian(p, dt);
+  updateChatter(travelChatter, travelPedestrians, travelChatterBubbles, dt, driveCarX, driveCar ? driveCar.position.z : camera.position.z);
   updateDriveBanner();
   if (travelT >= travelDur) endTravelDrive();
 }
@@ -5247,11 +6043,12 @@ function buildTrekStreet() {
   const c1 = makeCrowd({ count: 7, lane: { axis: 'z', fixed: -6.5, min: -48, max: 32 } });
   const c2 = makeCrowd({ count: 7, lane: { axis: 'z', fixed: 6.5, min: -48, max: 32 } });
   for (const p of [...c1, ...c2]) { trekGroup.add(p.group); trekPedestrians.push(p); }
+  createChatterBubbles(trekGroup, trekChatterBubbles);
   // The destination: a pulsing gold marker and a bridge sign at the far end.
   const marker = makeActionMarker('BRIDGE', '#ffd166');
   if (marker) { marker.position.set(trekDestX, 2.2, trekDestZ); trekGroup.add(marker); }
-  const sign = makeTextSprite('VERRAZZANO BRIDGE - 1 MILE', '#ffd166');
-  sign.scale.set(7, 1.4, 1); sign.position.set(0, 4.5, -47); trekGroup.add(sign);
+  const bridgeMileBoard = makePostBoard('VERRAZZANO BRIDGE - 1 MILE', '', 7, 1.4, 4.5);
+  bridgeMileBoard.position.set(0, 4.5, -47); trekGroup.add(bridgeMileBoard);
   setTimeOfDay(currentTimeMode);
   return trekGroup;
 }
@@ -5279,6 +6076,7 @@ function startTrek(toKey, onArrive) {
 function endTrek() {
   if (!trekActive) return;
   trekActive = false;
+  hideChatter(trekChatterBubbles); trekChatter.picks = []; trekChatter.timer = 0;
   if (trekGroup) trekGroup.visible = false;
   hideActionBanner();
   hideTrekGuide();
@@ -5291,6 +6089,8 @@ function endTrek() {
 function updateTrek(dt, t) {
   if (!trekActive) return;
   for (const p of trekPedestrians) updatePedestrian(p, dt);
+  const tp = getPlayerPos();
+  updateChatter(trekChatter, trekPedestrians, trekChatterBubbles, dt, tp ? tp.x : camera.position.x, tp ? tp.z : camera.position.z);
   hornTimer += dt;
   if (hornTimer > 9) { hornTimer = 0; honkHorn(); }
   // Measure from the player's ground position, not the camera: in
@@ -5780,10 +6580,11 @@ function buildMission3() {
   // sign faces west, at the player standing on the deck.
   buildParkingLot(mission3, PARKING[3].cx, PARKING[3].cz, PARKING[3].carX, -Math.PI / 2);
   buildBridgeGarden(mission3);
-  // The area sign names this part of New York on arrival.
-  const m3Sign = makeTextSprite('VERRAZZANO-NARROWS BRIDGE', '#ffd166');
-  m3Sign.name = 'areaSign'; m3Sign.userData.areaName = 'VERRAZZANO-NARROWS BRIDGE';
-  m3Sign.scale.set(7, 1.6, 1); m3Sign.position.set(0, 3.4, 8); mission3.add(m3Sign);
+  // The area sign names this part of New York on arrival: a real board
+  // on posts, not floating text.
+  const m3Board = makePostBoard('VERRAZZANO-NARROWS BRIDGE', '', 7, 1.6, 3.4);
+  m3Board.name = 'areaSign'; m3Board.userData.areaName = 'VERRAZZANO-NARROWS BRIDGE';
+  m3Board.position.set(0, 3.4, 8); mission3.add(m3Board);
 }
 function startMission3() {
   mission1.visible = false; mission2.visible = false; mission3.visible = true;
@@ -6011,6 +6812,7 @@ export function pauseAct() {
 export function resumeAct() {
   if (actActive) return;
   actActive = true;
+  try { showMapButton(); } catch (e) { /* button is best effort */ }
   animate();
 }
 
@@ -6023,6 +6825,7 @@ export function stopAct() {
   dlgToken++; // a pending auto-advance must not fire after the act stops
   if (dlgTimer) { clearTimeout(dlgTimer); dlgTimer = null; }
   try { hideTakeRentalButton(); } catch (e) { /* button is optional */ }
+  try { hideMapButton(); } catch (e) { /* button is optional */ }
   if (actRaf) { try { cancelAnimationFrame(actRaf); } catch (e) { /* ignore */ } actRaf = 0; }
   try { if (typeof valveTimer !== 'undefined' && valveTimer) { clearInterval(valveTimer); valveTimer = null; } } catch (e) { /* ignore */ }
   try { if (typeof getOutCbTimer !== 'undefined' && getOutCbTimer) { clearTimeout(getOutCbTimer); getOutCbTimer = null; } } catch (e) { /* ignore */ }
@@ -6429,6 +7232,15 @@ function animateFrame() {
     renderer.render(scene, camera);
     return;
   }
+  // Driving out of the lot: the exit phase owns the camera while he
+  // drives the car out of the place he is in. It runs before the
+  // parked-seat branch because he is seated in the car, and the seat
+  // view would otherwise hold the camera still.
+  if (lotExitActive) {
+    updateLotExitDrive(dt, t);
+    renderer.render(scene, camera);
+    return;
+  }
   // While the player is seated in a parked car, the seat owns the
   // camera: a chase view from behind the car so he sees himself in the
   // driver's seat and the door he can click. Movement and the normal
@@ -6447,7 +7259,7 @@ function animateFrame() {
     return;
   }
   // A car door that was opened keeps swinging even after the player is
-  // on foot, so it finishes opening and stays open.
+  // on foot, so it finishes opening, waits a beat, then swings shut.
   updateDoorSwing(dt);
   // The station door handle turn and swing runs on the same frame loop,
   // so the lever turns and the door opens while the player watches.
@@ -6659,6 +7471,29 @@ function animateFrame() {
     // not take the whole frame (and with it the render) down with
     // it. The error still lands on the banner via logFrameError.
     for (const p of cityPedestrians) { try { updatePedestrian(p, dt); } catch (e) { logFrameError(e); } }
+    updateChatter(cityChatter, cityPedestrians, cityChatterBubbles, dt, camera.position.x, camera.position.z);
+    // A city car honks when the player steps into the road ahead of
+    // it: close ahead in its direction of travel and in its lane.
+    // The player cannot walk into the road (the yard edge is z -6,
+    // the near lane is z -9), so the honk fires when he stands at
+    // the edge in the car's path, 3 m from the lane. The same horn
+    // as the player's, quieter and more distant, one honk per car
+    // per 8 s, so the street never honks constantly.
+    for (const c of cityCars) {
+      if (t < (c.honkAt || 0)) continue;
+      // The player's ground position, not the camera: in third
+      // person the camera trails 4 m behind him, so the camera
+      // would put him behind the car he is standing in front of.
+      const pp = getPlayerPos();
+      if (!pp) continue;
+      const dir = c.speed >= 0 ? 1 : -1;
+      const ahead = (pp.x - c.group.position.x) * dir;
+      const lateral = Math.abs(pp.z - c.group.position.z);
+      if (ahead > 0 && ahead < 8 && lateral < 3.5) {
+        try { sfxHorn(0.3); } catch (e) { /* horn is decoration */ }
+        c.honkAt = t + 8;
+      }
+    }
     hornTimer += dt;
     if (hornTimer > 9) { hornTimer = 0; honkHorn(); }
   }
