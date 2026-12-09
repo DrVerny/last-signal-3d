@@ -188,6 +188,83 @@ function signTexture(text, bg, fg, sub, panel) {
     ctx.textAlign = 'left';
   });
 }
+
+// Shrink a sign font until the text fits the board. Same helper act2.js
+// uses for its wall boards, so the Act III boards read the same.
+function fitSignFont(ctx, text, maxWidth, startPx, weight) {
+  let px = startPx;
+  ctx.font = weight + px + 'px Arial';
+  while (px > 12 && ctx.measureText(text).width > maxWidth) {
+    px -= 2;
+    ctx.font = weight + px + 'px Arial';
+  }
+  return px;
+}
+// A building name as a real advertising board: a thin box whose front
+// face carries the name on a dark board with a gold frame, mounted
+// proud of the wall. Same style as the act2.js boards: the old floating
+// text sprites (transparent background, always facing the camera) read
+// as text pasted on the screen; a board is a physical object fixed to
+// the building.
+function boardFaceTexture(name, sub, w, h) {
+  const cw = 1024, ch = Math.max(128, Math.round(1024 * h / w));
+  return canvasTexture(cw, ch, (ctx, W, H) => {
+    ctx.fillStyle = '#14202e'; ctx.fillRect(0, 0, W, H);
+    const lw = Math.max(6, Math.round(H * 0.04));
+    ctx.strokeStyle = '#ffd166'; ctx.lineWidth = lw;
+    ctx.strokeRect(lw, lw, W - 2 * lw, H - 2 * lw);
+    ctx.strokeStyle = 'rgba(255,209,102,0.45)'; ctx.lineWidth = Math.max(2, Math.round(H * 0.012));
+    ctx.strokeRect(lw * 3, lw * 3, W - 6 * lw, H - 6 * lw);
+    ctx.textAlign = 'center';
+    if (sub) {
+      ctx.fillStyle = '#f2e9d8';
+      fitSignFont(ctx, name, W - 90, Math.round(H * 0.42), 'bold ');
+      ctx.fillText(name, W / 2, H * 0.48);
+      ctx.fillStyle = '#ffd166';
+      fitSignFont(ctx, sub, W - 90, Math.round(H * 0.22), '');
+      ctx.fillText(sub, W / 2, H * 0.82);
+    } else {
+      ctx.fillStyle = '#f2e9d8';
+      fitSignFont(ctx, name, W - 90, Math.round(H * 0.5), 'bold ');
+      ctx.fillText(name, W / 2, H * 0.62);
+    }
+    ctx.textAlign = 'left';
+  });
+}
+function makeWallBoard(name, sub, w, h) {
+  const g = new THREE.Group();
+  const back = new THREE.Mesh(new THREE.BoxGeometry(w + 0.24, h + 0.24, 0.12), stdMat({ color: 0x0e141c, roughness: 0.7 }));
+  back.castShadow = true; back.userData.boardPart = 'back'; g.add(back);
+  const face = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: boardFaceTexture(name, sub, w, h) }));
+  face.position.z = 0.07; face.userData.boardPart = 'face'; g.add(face);
+  g.userData.face = face; g.userData.boardName = name; g.userData.boardSub = sub || '';
+  g.userData.boardW = w; g.userData.boardH = h;
+  return g;
+}
+// The same board on two posts from the ground, for name signs with no
+// wall behind them. The face reads from both sides, like a real sign.
+function makePostBoard(name, sub, w, h, centerY) {
+  const g = makeWallBoard(name, sub, w, h);
+  g.userData.face.material.side = THREE.DoubleSide;
+  const postLen = Math.max(0.5, centerY - h / 2);
+  const postMat = stdMat({ color: 0x3a3f44, metalness: 0.6, roughness: 0.4 });
+  for (const px of [-w / 2 + 0.4, w / 2 - 0.4]) {
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, postLen, 8), postMat);
+    post.position.set(px, -h / 2 - postLen / 2, 0); post.castShadow = true; post.userData.boardPart = 'post'; g.add(post);
+  }
+  return g;
+}
+// Two posts under a board whose ground is not y 0 (a rooftop, a deck):
+// postLen runs from the board bottom to that ground, halfSpan is how
+// far apart the posts sit. Same posts as makePostBoard.
+function boardPosts(g, w, h, postLen, halfSpan) {
+  const postMat = stdMat({ color: 0x3a3f44, metalness: 0.6, roughness: 0.4 });
+  for (const px of [-halfSpan, halfSpan]) {
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, postLen, 8), postMat);
+    post.position.set(px, -h / 2 - postLen / 2, 0); post.castShadow = true; post.userData.boardPart = 'post'; g.add(post);
+  }
+  return g;
+}
 function screenTexture(lines, fg) {
   return canvasTexture(512, 256, (ctx, w, h) => {
     ctx.fillStyle = '#061a12'; ctx.fillRect(0, 0, w, h);
@@ -544,8 +621,13 @@ function buildControl() {
   const termScreen = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 0.8), new THREE.MeshStandardMaterial({ color: 0x061a12, emissive: 0x2aff7a, emissiveIntensity: 0.6, roughness: 0.3 }));
   termScreen.position.set(0, 1.32, 1.34); termScreen.rotation.x = -0.2; gControl.add(termScreen);
   hitBox(gControl, 2.2, 1.8, 1.0, 0, 1.3, 1.4, 'terminal');
-  const sign = new THREE.Sprite(new THREE.SpriteMaterial({ map: signTexture('MTA RAIL CONTROL CENTER', '#111111', '#e8e8e8', 'MIDTOWN - 4:00 AM'), transparent: true, depthWrite: false }));
-  sign.scale.set(5, 1.25, 1); sign.position.set(0, 4.6, -4.6); gControl.add(sign);
+  // The room name as a board on the back wall, not a floating sprite.
+  // The wall face is z -4.8 and only 4 m high; the EBS screen covers
+  // the centre of the wall above the monitors, so the board sits low
+  // and centred (5 x 0.8 at y 1.0): clear of the monitors above it
+  // and of the floor below, readable from the door.
+  const board = makeWallBoard('MTA RAIL CONTROL CENTER', 'MIDTOWN - 4:00 AM', 5, 0.8); board.name = 'wallBoard_MTA';
+  board.position.set(0, 1.0, -4.72); gControl.add(board);
   blobShadow(gControl, -1.4, 4.5, 0.9, 0.9, 0.55);
   blobShadow(gControl, 1.4, 4.5, 0.9, 0.9, 0.55);
   blobShadow(gControl, 3.5, -1, 0.9, 0.9, 0.5);
@@ -654,8 +736,10 @@ function buildCourt() {
   const counselWood = woodTex(1, 1, '#2a2118', '#1a140c');
   box(gCourt, 1.6, 0.75, 1.0, 0x2a2118, -2.6, 0.38, 1.6, null, { map: counselWood, roughness: 0.8 });
   box(gCourt, 1.6, 0.75, 1.0, 0x2a2118, 2.6, 0.38, 1.6, null, { map: counselWood, roughness: 0.8 });
-  const sign = new THREE.Sprite(new THREE.SpriteMaterial({ map: signTexture('NEW YORK SUPREME COURT', '#111111', '#e8e8e8', ''), transparent: true, depthWrite: false }));
-  sign.scale.set(5, 1.25, 1); sign.position.set(0, 4.4, -4.8); gCourt.add(sign);
+  // The court name as a board on the back wall (face z -4.8, top 3.4):
+  // above the judge's bench, under the wall top, clear of the flags.
+  const board = makeWallBoard('NEW YORK SUPREME COURT', '', 5, 1.25); board.name = 'wallBoard_Court';
+  board.position.set(0, 2.65, -4.72); gCourt.add(board);
   blobShadow(gCourt, 0, 2.5, 1.2, 1.2, 0.5);
   blobShadow(gCourt, -4.5, 2, 0.9, 0.9, 0.5);
   blobShadow(gCourt, 4.5, 2, 0.9, 0.9, 0.5);
@@ -1016,8 +1100,12 @@ function buildEscape() {
   box(gEscape, 2.02, 0.2, 0.12, 0xb8bcc0, 5.5, 0.45, 1.22, null, { map: chromeTex, roughness: 0.3, metalness: 0.6 });
   box(gEscape, 2.02, 0.2, 0.12, 0xb8bcc0, 5.5, 0.45, -3.22, null, { map: chromeTex, roughness: 0.3, metalness: 0.6 });
   hitBox(gEscape, 2.6, 2.2, 5.0, 5.5, 1.0, -1, 'suv');
-  const sign = new THREE.Sprite(new THREE.SpriteMaterial({ map: signTexture('QUEENSBORO PLAZA', '#111111', '#e8e8e8', 'AFTERNOON'), transparent: true, depthWrite: false }));
-  sign.scale.set(5, 1.25, 1); sign.position.set(0, 5.5, -8); gEscape.add(sign);
+  // The plaza name as a board on posts standing on the rooftop (top
+  // y 2.8): the posts are inset to +/-0.9 so they land on the platform
+  // and clear the AC unit at x -2. There is no wall here to mount on.
+  const board = makeWallBoard('QUEENSBORO PLAZA', 'AFTERNOON', 5, 1.25); board.name = 'postBoard_Queensboro';
+  boardPosts(board, 5, 1.25, 2.075, 0.9);
+  board.position.set(0, 5.5, -8); gEscape.add(board);
   blobShadow(gEscape, 0, 2, 2.6, 5, 0.5);
 }
 // The bus rear doors swing open when the player walks up to them, so
@@ -1316,8 +1404,11 @@ function buildSafe() {
   const files = box(gSafe, 0.5, 0.25, 0.35, 0xd8c98a, -5, 1.15, 3.2, 'files', { roughness: 0.85 });
   files.rotation.y = 0.4;
   hitBox(gSafe, 1.2, 1.0, 1.2, -5, 1.1, 3.2, 'files');
-  const sign = new THREE.Sprite(new THREE.SpriteMaterial({ map: signTexture('SAFEHOUSE - LONG ISLAND CITY', '#111111', '#e8e8e8', ''), transparent: true, depthWrite: false }));
-  sign.scale.set(5, 1.25, 1); sign.position.set(0, 4.8, -4.6); gSafe.add(sign);
+  // The safehouse name as a board on the back wall (face z -4.8, top
+  // 4.5): centred a touch right (x 0.4) so it clears the evidence map
+  // on the left, above the monitors below.
+  const board = makeWallBoard('SAFEHOUSE - LONG ISLAND CITY', '', 5, 1.25); board.name = 'wallBoard_Safehouse';
+  board.position.set(0.4, 3.6, -4.72); gSafe.add(board);
   blobShadow(gSafe, -2.5, -2, 0.9, 0.9, 0.55);
 }
 function startChapter4() {
@@ -1393,8 +1484,11 @@ function buildPress() {
     const h = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 10), stdMat({ color: pressSkins[i % pressSkins.length], roughness: 0.8 }));
     h.position.set(-4.5 + i * 1.5, hgt + 0.12, 5.2); gPress.add(h);
   }
-  const sign = new THREE.Sprite(new THREE.SpriteMaterial({ map: signTexture('STATE ATTORNEY GENERAL', '#111111', '#e8e8e8', 'PRESS CONFERENCE - 9:00 AM'), transparent: true, depthWrite: false }));
-  sign.scale.set(5, 1.25, 1); sign.position.set(0, 4.8, -4.6); gPress.add(sign);
+  // The press conference name as a backdrop board on two posts behind
+  // the podium: there is no wall in this room, and a press backdrop
+  // is what the name is. Double-sided, so the crowd reads it too.
+  const board = makePostBoard('STATE ATTORNEY GENERAL', 'PRESS CONFERENCE - 9:00 AM', 5, 1.25, 4.8); board.name = 'postBoard_Press';
+  board.position.set(0, 4.8, -4.6); gPress.add(board);
   blobShadow(gPress, 0, -2, 1.2, 1.0, 0.5);
 }
 function startChapter5() {
@@ -1578,13 +1672,13 @@ function buildBridge() {
   // x=0 while the train moved, so only the leading car was clickable when
   // it happened to pass x=0. Now the whole train is clickable anywhere.
   hitBox(trainMesh, 15, 3, 3, 5.1, 0, 0, 'train');
-  // Title card: lighter panel (0.30, was 0.45) and lowered to y 4.2 so
-  // the sun glow sits behind it from the deck - at y 6 the sightline
-  // through the card passed above the glow, so even a translucent
-  // panel read as opaque dark. The auto-fit in signTexture keeps the
-  // full WILLIAMSBURG BRIDGE - DAWN on the card.
-  const sign = new THREE.Sprite(new THREE.SpriteMaterial({ map: signTexture('WILLIAMSBURG BRIDGE - DAWN', '#111111', '#ffd166', 'ONE MONTH LATER', 'rgba(0,0,0,0.30)'), transparent: true, depthWrite: false }));
-  sign.scale.set(5, 1.25, 1); sign.position.set(0, 4.2, -14); gBridge.add(sign);
+  // The bridge name as a board on posts on the deck, not a floating
+  // title card: the deck is only 4 m wide, so the board is 3.6 m and
+  // the posts sit inside the railings. The sun glow still sits behind
+  // it from the deck, as before.
+  const board = makeWallBoard('WILLIAMSBURG BRIDGE - DAWN', 'ONE MONTH LATER', 3.6, 0.9); board.name = 'postBoard_Bridge';
+  boardPosts(board, 3.6, 0.9, 3.75, 1.4);
+  board.position.set(0, 4.2, -14); gBridge.add(board);
   blobShadow(gBridge, -0.8, 4, 0.9, 0.9, 0.55);
   blobShadow(gBridge, 0.8, 4, 0.9, 0.9, 0.55);
 }
