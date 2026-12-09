@@ -149,8 +149,15 @@ export function makeActionMarker(text, color) {
 // WHY: who asked, what is wrong, and what is at stake. Shown before the
 // intro dialogue. opts: { title, calledBy, problem, stakes }.
 // onStart runs when the player clicks "Start mission".
+// The card is dismissible without starting: the X button, Escape, and a
+// click on the backdrop all close it, and the mission stays startable
+// afterwards - the start stays pending and tapping the Objectives panel
+// (the mission board) opens the card again. Dismissing never runs
+// onStart, so a dismissed briefing can never strand a mission whose
+// next step is gated on the briefing (Mission 2's guard talk).
 // ---------------------------------------------------------------------------
-let briefingEl = null, briefingStart = null;
+let briefingEl = null, briefingStart = null, briefingOpts = null;
+let briefingKeysWired = false, briefingBoardWired = false;
 
 function ensureBriefing() {
   if (briefingEl) return briefingEl;
@@ -160,10 +167,14 @@ function ensureBriefing() {
     briefingEl.style.cssText = 'position:fixed;inset:0;display:none;align-items:center;' +
       'justify-content:center;z-index:30;background:rgba(4,8,12,0.72);padding:14px;';
     briefingEl.innerHTML =
-      '<div style="max-width:560px;width:100%;background:#0b1118;border:1px solid #ffd166;' +
+      '<div style="position:relative;max-width:560px;width:100%;background:#0b1118;border:1px solid #ffd166;' +
       'border-radius:14px;padding:20px 22px;color:#f2e9d8;box-shadow:0 10px 40px rgba(0,0,0,0.6);">' +
+      '<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:12px;">' +
       '<div id="briefTitle" style="color:#ffd166;font-size:20px;letter-spacing:2px;' +
-      'text-transform:uppercase;margin-bottom:12px;"></div>' +
+      'text-transform:uppercase;"></div>' +
+      '<button id="briefClose" type="button" aria-label="Close briefing" title="Close" style="flex:0 0 auto;width:44px;height:44px;' +
+      'margin:-6px -6px 0 0;background:transparent;color:#ffd166;border:1px solid #ffd166;border-radius:8px;' +
+      'font-size:26px;line-height:1;cursor:pointer;">\u00d7</button></div>' +
       '<div style="font-size:15px;line-height:1.55;">' +
       '<p style="margin:0 0 10px;"><span style="color:#ffd166;">Called in by:</span> ' +
       '<span id="briefBy"></span></p>' +
@@ -173,13 +184,47 @@ function ensureBriefing() {
       '<span id="briefStakes"></span></p></div>' +
       '<button id="briefStart" style="background:#ffd166;color:#111;border:0;border-radius:8px;' +
       'padding:11px 22px;font-size:16px;cursor:pointer;width:100%;">Start mission</button>' +
+      '<div id="briefHint" style="margin-top:10px;font-size:13px;line-height:1.4;color:#9fb0a8;"></div>' +
       '</div>';
     document.body.appendChild(briefingEl);
     const btn = briefingEl.querySelector('#briefStart');
     if (btn) btn.addEventListener('click', () => {
       hideBriefing();
-      if (briefingStart) { const fn = briefingStart; briefingStart = null; fn(); }
+      if (briefingStart) { const fn = briefingStart; briefingStart = null; briefingOpts = null; fn(); }
     });
+    const closeBtn = briefingEl.querySelector('#briefClose');
+    if (closeBtn) closeBtn.addEventListener('click', () => dismissBriefing());
+    // Clicking the backdrop (the dimmed area around the card) closes
+    // it; clicks inside the card do not.
+    briefingEl.addEventListener('click', (e) => {
+      if (e && e.target === briefingEl) dismissBriefing();
+    });
+    // Escape closes it, in the capture phase so a drive-skip handler
+    // cannot also fire, and only while the card is actually up.
+    if (!briefingKeysWired) {
+      briefingKeysWired = true;
+      try {
+        window.addEventListener('keydown', (e) => {
+          if (!briefingEl || briefingEl.style.display !== 'flex') return;
+          const k = (e.key || '').toLowerCase();
+          if (k === 'escape' || k === 'esc') {
+            try { e.preventDefault(); } catch (err) { /* ignore */ }
+            try { if (e.stopPropagation) e.stopPropagation(); } catch (err) { /* ignore */ }
+            dismissBriefing();
+          }
+        }, true);
+      } catch (err) { /* Escape is best effort */ }
+    }
+    // The mission board re-opens a dismissed briefing: tapping the
+    // Objectives panel brings the card back so the mission can still
+    // be started afterwards.
+    if (!briefingBoardWired) {
+      briefingBoardWired = true;
+      try {
+        const board = document.getElementById('objectives');
+        if (board) board.addEventListener('click', () => { reopenBriefing(); });
+      } catch (err) { /* board re-open is best effort */ }
+    }
   } catch (e) { briefingEl = null; }
   return briefingEl;
 }
@@ -192,7 +237,14 @@ export function showBriefing(opts, onStart) {
     el.querySelector('#briefBy').textContent = opts.calledBy || '';
     el.querySelector('#briefProblem').textContent = opts.problem || '';
     el.querySelector('#briefStakes').textContent = opts.stakes || '';
-    briefingStart = onStart || null;
+    const hint = el.querySelector('#briefHint');
+    if (hint) hint.textContent = onStart
+      ? 'You can close this card and start the mission later - tap Objectives to open it again.'
+      : 'Close this card any time - tap the X, press Escape, or tap outside it.';
+    // A real mission start is stored so a dismissed card can be
+    // re-opened from the Objectives panel. An info-only card (no
+    // onStart) must not wipe a pending start.
+    if (onStart) { briefingStart = onStart; briefingOpts = opts || null; }
     el.style.display = 'flex';
     // The briefing overlay sits at z-index 30 over the HUD at z-index 5,
     // so Connect wallet was visible but unclickable until Start mission.
@@ -207,6 +259,31 @@ export function hideBriefing() {
     if (briefingEl) briefingEl.style.display = 'none';
     const hud = document.getElementById('hud'); if (hud) hud.style.zIndex = '';
   } catch (e) { /* ignore */ }
+}
+
+// Close the briefing WITHOUT starting the mission. The start stays
+// pending on purpose, so the mission can still be started afterwards
+// from the Objectives panel (the mission board).
+export function dismissBriefing() {
+  try { hideBriefing(); } catch (e) { /* ignore */ }
+}
+
+export function hasPendingBriefing() {
+  return !!briefingStart;
+}
+
+// Re-open a briefing that was dismissed without starting. Returns
+// true when the card was re-opened. Refuses while the card is already
+// up or a dialogue is open, so it can never stack over either.
+export function reopenBriefing() {
+  try {
+    if (!briefingStart || !briefingOpts) return false;
+    if (briefingEl && briefingEl.style.display === 'flex') return false;
+    const dlg = document.getElementById('dialogue');
+    if (dlg && !dlg.classList.contains('hidden')) return false;
+    showBriefing(briefingOpts, briefingStart);
+    return true;
+  } catch (e) { return false; }
 }
 
 // ---------------------------------------------------------------------------
