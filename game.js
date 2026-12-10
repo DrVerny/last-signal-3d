@@ -10,7 +10,7 @@ import { initFlashlight, toggleFlashlight, updateFlashlight } from './flashlight
 import { runHoldQTE } from './qte.js';
 import { showActionBanner, hideActionBanner, flashScreen, dist2D, makeActionMarker } from './action.js';
 import { grantPayout } from './economy.js';
-import { moveDelta, applyPlayerPresence, beginPlayerFrame, setPlayerPos, setThirdPerson, isThirdPerson, paintFaceOnMesh, addSkinToneVariation, addJointedFingers, addFaceFeatures, FIST_SCALE } from './player.js';
+import { moveDelta, applyPlayerPresence, beginPlayerFrame, setPlayerPos, getPlayerPos, setThirdPerson, isThirdPerson, paintFaceOnMesh, addSkinToneVariation, addJointedFingers, addFaceFeatures, FIST_SCALE } from './player.js';
 // THE LAST SIGNAL - Act I: The 4 Train - 3D prototype
 // Original short dialogue in the spirit of the script; no long verbatim copying.
 // Sealed choice: hidden until reveal. In demo mode it is simulated locally;
@@ -1351,10 +1351,18 @@ document.getElementById('resetViewBtn').onclick = resetView;
 // (the camera IS the player here) and restored on standing.
 function nearestTrainSeat() {
   if (trainSeated || runActive || exteriorView || !actActive) return null;
+  // Measure from the player's ground position, not the camera.
+  // Third person is the default, and there the camera rides 2.2 m
+  // behind the avatar, so a gate measured from the camera never
+  // passes near the bench the player stands beside: E does nothing,
+  // or seats him on a bench behind him instead. getPlayerPos is kept
+  // current in both camera modes by applyPlayerPresence (player.js).
+  let px = camera.position.x, pz = camera.position.z;
+  try { const pp = getPlayerPos(); if (pp && isFinite(pp.x) && isFinite(pp.z)) { px = pp.x; pz = pp.z; } } catch (e) { /* fall back to the camera */ }
   let best = null, bestD = 0.95;
   for (const s of TRAIN_SEATS) {
     if (s.side === -1 && s.z === 4.5) continue; // Walter's bench is occupied
-    const d = dist2D(camera.position.x, camera.position.z, s.side * 1.21, s.z);
+    const d = dist2D(px, pz, s.side * 1.21, s.z);
     if (d < bestD) { bestD = d; best = s; }
   }
   return best;
