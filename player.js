@@ -185,8 +185,10 @@ function buildFallbackAvatar() {
     // clearly from behind and in third person. Both parts hang off the
     // knee group like the old foot did, so the walk still moves them.
     const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.08, 0.32), shoeMat);
+    shoe.name = 'shoe';
     shoe.position.set(0, -0.43, 0.05); shoe.castShadow = true; knee.add(shoe);
     const sole = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.02, 0.32), soleMat);
+    sole.name = 'shoeSole';
     sole.position.set(0, -0.48, 0.05); sole.castShadow = true; knee.add(sole);
     g.add(hip);
     return { hip, knee };
@@ -877,6 +879,7 @@ async function loadPlayerRig() {
       const foot = bones.get(boneName);
       if (!foot) continue;
       const group = new THREE.Group();
+      group.name = boneName === 'FootL' ? 'sneakerL' : 'sneakerR';
       // The whole shoe lives in this inner group so the profile, toe
       // cap and sole can be scaled down together: x 0.60 (width),
       // y 0.80 (height), z 0.62 (length). updateSneakers only sets
@@ -1041,6 +1044,32 @@ function setGroundShadowVisible(v) {
     a.traverse(o => { if (o.isMesh && o.name === 'groundShadow') o.visible = v; });
   } catch (e) { /* ignore */ }
 }
+// Shoes off when lying down: nobody sleeps with his shoes on the bed.
+// The rigged sneakers are children of the rig and the fallback shoes
+// hang off the knees, so hiding them is per-model: rigged hides the
+// sneaker groups, fallback hides the named shoe meshes. Called from
+// setAvatarPose: off for 'lie', back on for 'sit' and 'stand'.
+export function setShoesVisible(v) {
+  try {
+    if (avatarSneakers) for (const s of avatarSneakers) s.group.visible = v;
+  } catch (e) { /* ignore */ }
+  try {
+    if (!avatarRigged) getAvatar().traverse(o => { if (o.isMesh && (o.name === 'shoe' || o.name === 'shoeSole')) o.visible = v; });
+  } catch (e) { /* ignore */ }
+}
+export function getShoesVisible() {
+  // True when the sneakers are on his feet. No shoes built yet means on.
+  try {
+    if (avatarRigged && avatarSneakers && avatarSneakers.length) return avatarSneakers.every(s => s.group.visible);
+  } catch (e) { /* ignore */ }
+  try {
+    const a = getAvatar();
+    let found = false, anyVisible = false;
+    a.traverse(o => { if (o.isMesh && (o.name === 'shoe' || o.name === 'shoeSole')) { found = true; if (o.visible) anyVisible = true; } });
+    if (found) return anyVisible;
+  } catch (e) { /* ignore */ }
+  return true;
+}
 
 // Pose the avatar: 'stand' (limbs neutral), 'lie' (flat on the back,
 // whole group rotated so the head points to -z), 'sit' (thighs forward,
@@ -1076,6 +1105,9 @@ export function setAvatarPose(pose) {
       } catch (e) { /* ignore */ }
       setGroundShadowVisible(true);
     }
+    // Shoes off only while lying: nobody sleeps with his shoes on the
+    // bed. Sitting and standing keep them on.
+    setShoesVisible(pose !== 'lie');
     return;
   }
   const p = avatarParts;
@@ -1103,6 +1135,7 @@ export function setAvatarPose(pose) {
     p.armR.shoulder.rotation.x = -0.75; p.armR.elbow.rotation.x = -0.4;
   }
   if (pose !== 'lie') setGroundShadowVisible(true);
+  setShoesVisible(pose !== 'lie');
 }
 // Keep the white sneakers on the feet: each sneaker is a child of the
 // rig, so it does not follow the Walk animation by itself. After the
