@@ -833,27 +833,29 @@ boardMarker.scale.set(1.4, 0.35, 1); boardMarker.position.set(0.7, 2.0, 3.9); bo
 const boardLight = new THREE.PointLight(0x7ac74f, 0.8, 4, 1.8); boardLight.position.set(0.9, 1.1, 3.9); boardLight.visible = false; scene.add(boardLight);
 board.rotation.y = Math.PI / 2; // moved to z 3.9, onto a solid pillar between windows (was z 3, inside a window opening)
 board.visible = false; // appears on the platform after evacuation
-// ---------- Human characters: rigged CC0 3D people (Quaternius) ----------
-// GLB models in models/rigged/ - rigged figures with a real skeleton and an
-// embedded Walk animation, so arms swing from the shoulder, elbows bend,
-// and legs step with knees bending. Jade is the Casual Female, Caleb is
-// the plain civilian Matt (not the BlueSoldier, whose helmet and vest
-// would clash with the police cap and badge added in code), the nurse is
-// Lis, Walter is Sam. The walkers play the plain "Walk" clip on loop
-// while they patrol; Walter stays seated, so no Walk clip is played for
-// him. The Walk clips walk in place (the skeleton root does not travel),
-// so the group's patrol translation does the moving. Caleb gets a simple
-// navy cap and a gold badge disc in code, since the model has neither.
-// (The old navy recolour looked for a 'casualsuit' material on the scan;
-// the rigged Matt model uses a single "Atlas" material, so that recolour
-// is now a no-op and Caleb keeps his own outfit colours.)
+// ---------- Human characters: rigged realistic 3D people (Ara 3D Gen) ----------
+// GLB models in models/ara/ - realistic rigged figures with a real
+// skeleton and an embedded Walk animation, so arms swing from the
+// shoulder, elbows bend, and legs step with knees bending. Jade wears
+// a slate tee and dark jeans with a brown ponytail, Caleb an orange
+// tee and green jeans, the nurse teal scrubs with a stethoscope.
+// Walter is the one exception: he stays the static Sam scan in
+// models/walter.glb, seated on the rear bench. The walkers play the
+// plain "Walk" clip on loop while they patrol; Walter stays seated,
+// so no Walk clip is played for him. The Walk clips walk in place
+// (the skeleton root does not travel), so the group's patrol
+// translation does the moving. Caleb gets a simple navy cap and a gold
+// badge disc in code, since the model has neither. The Ara models
+// have real faces, hair and fingers in their textures, so none of the
+// old Quaternius treatment applies to them: no skin recolour, no head
+// shrink, no painted face features, no jointed fingers.
 const humans = []; // {group, name, baseScale, phase, seated, mixer, rootBone, rootRest}
 const humanGroups = []; // THREE.Group per loaded character, for raycast clicking
 const modelGroups = {}; // key -> {group}
 const MODEL_DEFS = [
-  { key: 'jade', file: 'models/rigged/jade-rigged.glb', name: 'jade', x: -0.55, z: -2.6, faceYaw: 0.5, targetHeight: 1.68 },
-  { key: 'caleb', file: 'models/rigged/caleb-alt-civilian.glb', name: 'caleb', x: 0.6, z: -2, faceYaw: Math.PI, targetHeight: 1.68, recolourNavy: true },
-  { key: 'nurse', file: 'models/rigged/nurse-rigged.glb', name: 'nurse', x: 0.55, z: 1, faceYaw: -0.9, targetHeight: 1.68 },
+  { key: 'jade', file: 'models/ara/jade.glb', name: 'jade', x: -0.55, z: -2.6, faceYaw: 0.5, targetHeight: 1.68, ara: true },
+  { key: 'caleb', file: 'models/ara/caleb.glb', name: 'caleb', x: 0.6, z: -2, faceYaw: Math.PI, targetHeight: 1.68, recolourNavy: true, ara: true },
+  { key: 'nurse', file: 'models/ara/nurse.glb', name: 'nurse', x: 0.55, z: 1, faceYaw: -0.9, targetHeight: 1.68, ara: true },
   { key: 'walter', file: 'models/walter.glb?v=webp-free-1', name: 'walter', x: -1.18, z: 4.5, faceYaw: 0.6, targetHeight: null, hideBench: true }
 ];
 let introStarted = false;
@@ -936,30 +938,27 @@ async function loadHumans() {
     group.name = def.name;
     // Hide Walter's bench (the game already has benches in the car).
     if (def.hideBench) group.traverse((o) => { if (o.name && o.name.indexOf('Bench') === 0) o.visible = false; });
-    // Skin and Face to flat unlit normal brown (0x8a5a3a). The Casual
-    // models' raw Skin is near-black and the Face near-white, with no
-    // texture map, so as lit standard materials they render far darker
-    // than their colour in the dim light and Jade read as very dark
-    // brown. An unlit basic material renders the exact colour. Names
-    // are kept so the Face/Hair check below still finds them. The
-    // Atlas models (Caleb, Nurse) have no Skin/Face materials (one
-    // Atlas texture for the whole body), so this is a no-op for them
-    // and their texture is untouched.
-    for (const n of ['Skin', 'Face']) {
-      const m = new THREE.MeshBasicMaterial({ color: 0x8a5a3a });
-      m.name = n;
-      group.traverse((o) => { if (o.isMesh && o.material && o.material.name === n) o.material = m; });
+    // Skin and Face to flat unlit normal brown (0x8a5a3a). The old
+    // Casual models' raw Skin was near-black and the Face near-white,
+    // with no texture map, so as lit standard materials they rendered
+    // far darker than their colour in the dim light and Jade read as
+    // very dark brown. An unlit basic material renders the exact
+    // colour. Skipped for the Ara models: their Skin is a baked photo
+    // texture, and replacing it would flatten the face to one brown.
+    if (!def.ara) {
+      for (const n of ['Skin', 'Face']) {
+        const m = new THREE.MeshBasicMaterial({ color: 0x8a5a3a });
+        m.name = n;
+        group.traverse((o) => { if (o.isMesh && o.material && o.material.name === n) o.material = m; });
+      }
     }
     // Caleb's officer markers: a navy cap and a gold badge disc on the chest.
-    // NOTE: the jacket recolour below is a no-op on the rigged model: the
-    // old scan had a 'casualsuit' material, but the rigged Matt uses a
-    // single "Atlas" texture material for the whole body, so recolouring
-    // it would tint the skin too. The cap + badge carry the officer look.
-    // Positions are calibrated for the rigged Matt (measured from its GLB):
-    // native height 1.508, head top local y 1.503, and it faces -z (local
-    // forward is -z, so the chest front and the brim are on the -z side).
-    // These are local units, added before the height normalisation scales
-    // the whole group, so they land on the head/chest after scaling.
+    // The cap + badge carry the officer look. Positions are in local
+    // units, added before the height normalisation scales the whole
+    // group, so they land on the head/chest after scaling. The Ara
+    // model faces +z (its chest front and brim are on the +z side) and
+    // stands 1.79 native; the old Matt model faced -z and stood 1.508,
+    // so the two rigs need different positions.
     if (def.recolourNavy) {
       const navy = new THREE.MeshStandardMaterial({ color: 0x1a3a5a, roughness: 0.85, metalness: 0.02 });
       group.traverse((o) => {
@@ -968,36 +967,37 @@ async function loadHumans() {
       // Simple navy cap and a gold badge disc on the chest.
       const capMat = new THREE.MeshStandardMaterial({ color: 0x16283f, roughness: 0.7 });
       const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.125, 0.13, 0.07, 16), capMat);
-      crown.position.set(0, 1.51, -0.13); crown.castShadow = true; group.add(crown);
+      if (def.ara) crown.position.set(0, 1.80, 0.05); else crown.position.set(0, 1.51, -0.13);
+      crown.castShadow = true; group.add(crown);
       const brim = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.012, 0.1), new THREE.MeshStandardMaterial({ color: 0x0a0a0a, roughness: 0.3 }));
-      brim.position.set(0, 1.47, -0.22); group.add(brim);
+      if (def.ara) brim.position.set(0, 1.76, 0.16); else brim.position.set(0, 1.47, -0.22);
+      group.add(brim);
       const badge = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.01, 12), new THREE.MeshStandardMaterial({ color: 0xd4af37, metalness: 0.9, roughness: 0.25, side: THREE.DoubleSide }));
-      badge.rotation.x = Math.PI / 2; badge.position.set(-0.09, 1.22, -0.38); group.add(badge);
+      badge.rotation.x = Math.PI / 2;
+      if (def.ara) badge.position.set(-0.09, 1.45, 0.20); else badge.position.set(-0.09, 1.22, -0.38);
+      group.add(badge);
     }
     group.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
-    // Jade (Casual Female) has the same oversized head as the player
-    // model: its Hair is wider than its shoulders, so it reads as a
-    // wide flat disc about twice normal width. The Atlas models
-    // (Caleb, Nurse) read as chibi, with heads too big for their
-    // bodies, so they get a moderate shrink. Shrink the head bone
-    // before the height is normalised, so the normalisation measures
-    // the corrected head. Walter is a static scan with no Head bone,
-    // so the traverse is a no-op for him. Every clip on the Casual
-    // models carries a Head scale track that would write the scale
-    // back to 1 every frame, so strip that track from every clip so
-    // the shrink stays. (The Atlas clips carry no Head scale track,
-    // so the strip is a no-op for them, but it is kept so a future
-    // re-export of those models cannot undo the shrink either.)
+    // The old Quaternius models had oversized heads: Jade's Hair was
+    // wider than her shoulders and the Atlas models read as chibi, so
+    // the head bone was shrunk before the height was normalised.
+    // Skipped for the Ara models: their heads are a realistic size
+    // already. Every clip carries a Head scale track, so that track is
+    // still stripped from every clip, or the mixer would resize the
+    // head mid-walk. Walter is a static scan with no Head bone, so the
+    // traverse is a no-op for him.
     let hasFaceHair = false;
     group.traverse((o) => { if (o.isMesh && o.material && (o.material.name === 'Face' || o.material.name === 'Hair')) hasFaceHair = true; });
-    if (hasFaceHair) {
-      group.traverse((o) => { if (o.isBone && o.name === 'Head') o.scale.setScalar(0.3); });
-    } else {
-      group.traverse((o) => { if (o.isBone && o.name === 'Head') o.scale.setScalar(0.6); });
+    if (!def.ara) {
+      if (hasFaceHair) {
+        group.traverse((o) => { if (o.isBone && o.name === 'Head') o.scale.setScalar(0.3); });
+      } else {
+        group.traverse((o) => { if (o.isBone && o.name === 'Head') o.scale.setScalar(0.6); });
+      }
     }
     // The Fist scale tracks are stripped too: Jade's Fist bones are
     // scaled to FIST_SCALE below and the clips would otherwise write
-    // them back to 1 (a no-op for the Atlas models, which have no
+    // them back to 1 (a no-op for the Ara models, which have no
     // Fist bones).
     for (const clip of (gltf.animations || [])) {
       clip.tracks = clip.tracks.filter(t => t.name !== 'Head.scale' && t.name !== 'FistL.scale' && t.name !== 'FistR.scale');
@@ -1024,21 +1024,15 @@ async function loadHumans() {
     group.position.set(def.x, -minY * s, def.z);
     group.rotation.y = def.faceYaw || 0;
     // Clear 3D facial features on the Head bone (eyes, nose, mouth,
-    // eyebrows). The Face texture does not read from the front, and
-    // the Atlas models have no Face mesh at all, so the face looks
-    // blank. Walter is a static scan with no Head bone, so this is a
-    // no-op for him. The Head bone scale is 0.3 for Casual models
-    // (Face/Hair) and 0.6 for Atlas models. Jade (Casual) gets the
-    // painted face texture and skin tonal variation first: her
-    // painted brows are only a faint wash, because her moving 3D
-    // brows from expression.js are the brows. She also gets the
-    // jointed fingers and the Fist scale, the same treatment as the
-    // player. Caleb and Nurse (Atlas) have no Face mesh and no Fist
-    // bones, so they keep their textured head and get the small
-    // real-eye features below instead.
+    // eyebrows). This is the old Quaternius treatment: the Face texture
+    // did not read from the front, and the Atlas models had no Face mesh
+    // at all, so the face looked blank. Skipped for the Ara models:
+    // they have a real face, hair and fingers in their textures, so no
+    // features are added. Walter is a static scan with no Head bone, so
+    // this is a no-op for him.
     {
       const layout = FACE_LAYOUTS[def.key];
-      if (layout) {
+      if (layout && !def.ara) {
         let headBone = null;
         group.traverse((o) => { if (!headBone && o.isBone && o.name === 'Head') headBone = o; });
         const headScale = hasFaceHair ? 0.3 : 0.6;
@@ -1074,8 +1068,8 @@ async function loadHumans() {
     // the plain "Walk" clip on loop while they patrol, so arms swing
     // from the shoulder, elbows bend, and legs step with knees bending.
     // Walter is seated, so no Walk clip is played for him. The Walk
-    // clips walk in place: the skeleton root (Bone on the 23-joint rig,
-    // Root on the 43-joint rig) does not travel, so the group's patrol
+    // clips walk in place: the skeleton root (Hips on the Ara rig,
+    // Bone on the 23-joint rig, Root on the 43-joint rig) does not travel, so the group's patrol
     // translation does the moving. The root bone's horizontal position
     // is still reset to its rest pose after each mixer update (see
     // animate), which keeps the character in place if a clip ever does
@@ -1089,7 +1083,7 @@ async function loadHumans() {
           mixer = new THREE.AnimationMixer(group);
           mixer.clipAction(walkClip).play();
           group.traverse((o) => {
-            if (!rootBone && o.isBone && (o.name === 'Bone' || o.name === 'Root')) rootBone = o;
+            if (!rootBone && o.isBone && (o.name === 'Hips' || o.name === 'Bone' || o.name === 'Root')) rootBone = o;
           });
           if (!rootBone) group.traverse((o) => { if (!rootBone && o.isBone) rootBone = o; });
           if (rootBone) rootRest = rootBone.position.clone();
@@ -1101,7 +1095,7 @@ async function loadHumans() {
     // random start left him with his back to the camera half the
     // time and his face could not be seen front-on at spawn. The
     // others keep a random start direction.
-    humans.push({ group, name: def.name, baseScale: s, phase: Math.random() * 6, seated: def.key === 'walter', baseY: group.position.y, shadow: humanShadows[def.key] || null, walk: wr ? { minZ: wr.minZ, maxZ: wr.maxZ, speed: wr.speed, dir: def.key === 'caleb' ? 1 : (Math.random() < 0.5 ? 1 : -1), stepPhase: Math.random() * 6 } : null, mixer, rootBone, rootRest });
+    humans.push({ group, name: def.name, ara: !!def.ara, baseScale: s, phase: Math.random() * 6, seated: def.key === 'walter', baseY: group.position.y, shadow: humanShadows[def.key] || null, walk: wr ? { minZ: wr.minZ, maxZ: wr.maxZ, speed: wr.speed, dir: def.key === 'caleb' ? 1 : (Math.random() < 0.5 ? 1 : -1), stepPhase: Math.random() * 6 } : null, mixer, rootBone, rootRest });
     humanGroups.push(group);
     modelGroups[def.key] = { group };
   };
@@ -1574,11 +1568,12 @@ function animate() {
     if (g.position.z < w.minZ) { g.position.z = w.minZ; w.dir = 1; }
     w.stepPhase += w.speed * dt * 6;
     g.position.y = h.baseY + Math.abs(Math.sin(w.stepPhase)) * 0.025;
-    // Face the direction of movement. The rigged Quaternius models face -z
-    // in local space (measured from their GLB geometry), so moving +z needs
-    // rotation.y = PI and moving -z needs 0 - the opposite of the old scans,
-    // which faced +z. Without this flip the walkers moonwalk.
-    g.rotation.y = w.dir > 0 ? Math.PI : 0;
+    // Face the direction of movement. The Ara models face +z in local
+    // space (measured from their GLB geometry), so moving +z needs
+    // rotation.y = 0 and moving -z needs PI. The old rigged Quaternius
+    // models faced -z, so they needed the opposite. Without this flip
+    // the walkers moonwalk.
+    g.rotation.y = h.ara ? (w.dir > 0 ? 0 : Math.PI) : (w.dir > 0 ? Math.PI : 0);
     if (h.shadow) { h.shadow.position.x = g.position.x; h.shadow.position.z = g.position.z; }
   }
   updateFlashlight(); // flashlight rides on the camera (no-op when off)
