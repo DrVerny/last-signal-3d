@@ -324,12 +324,178 @@ function pick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
 // walk around desks, benches and pillars instead of through them. The
 // boxes already include a person-width margin, so the check is a plain
 // point-in-box test.
-function pointInObstacles(x, z, obstacles) {
+export function pointInObstacles(x, z, obstacles) {
   if (!obstacles) return false;
   for (const b of obstacles) {
     if (x >= b.minX && x <= b.maxX && z >= b.minZ && z <= b.maxZ) return true;
   }
   return false;
+}
+// The first obstacle box containing a point, or null. The sidestep
+// needs the box itself (which edge to clear), not just a yes/no.
+export function obstacleAt(x, z, obstacles) {
+  if (!obstacles) return null;
+  for (const b of obstacles) {
+    if (x >= b.minX && x <= b.maxX && z >= b.minZ && z <= b.maxZ) return b;
+  }
+  return null;
+}
+// Give a built crowd its obstacle list after the fact (street scenes
+// build the dressing before the list is complete), and move anyone who
+// spawned inside a box to a clear spot on their lane, so nobody starts
+// stuck inside a parked car or a tree.
+export function attachObstacles(list, obstacles) {
+  if (!list || !obstacles) return;
+  for (const p of list) {
+    if (!p) continue;
+    p.obstacles = obstacles;
+    if (pointInObstacles(p.x, p.z, obstacles)) {
+      // A follower is not re-spawned: its side spot is recomputed from
+      // its leader every frame, and updatePedestrian already falls
+      // behind the leader or to the other side when that spot is
+      // blocked. Re-spawning it would teleport it away from its group.
+      if (p.leader) continue;
+      const spot = clearSpawn(p.bounds, p.lane, obstacles);
+      p.x = spot.x; p.z = spot.z;
+      if (p.group) p.group.position.set(p.x, p.baseY || 0, p.z);
+    }
+  }
+}
+// Person-vs-person separation: nobody walks through anybody else. A
+// uniform 1 m grid, rebuilt each call, so each person only tests the
+// neighbours in its own and adjacent cells instead of the whole crowd:
+// O(n) with a tiny constant, no all-pairs scan, no physics engine.
+// Two people closer than 0.5 m (shoulder to shoulder) are pushed apart
+// along the line between them. A standing person (speed 0: a chatter,
+// a sitter, a member of staff) does not move; the walker gives way the
+// whole overlap. A follower does not move either: its place is its
+// leader's side, recomputed every frame. Two followers of different
+// groups part their leaders instead. Both standing means a chat
+// group standing close on purpose, so they are left alone. A lane
+// walker takes the across-lane part of the push as a sidestep (latOff,
+// the same offset the obstacle dodge uses), so the lane clamp does not
+// undo it, and the along-lane part moves them along the lane. A push
+// that would land inside an obstacle is dropped, so separation never
+// shoves anyone into a parked car or a tree.
+const SEP_DIST = 0.5;
+const SEP_LATOFF_MAX = 1.2;
+function clampLatOff(v) { return Math.max(-SEP_LATOFF_MAX, Math.min(SEP_LATOFF_MAX, v)); }
+function applyPush(p, mx, mz) {
+  // The whole step must land clear of every obstacle: the along-lane
+  // part alone can shove a walker into a tree or a parked car if it is
+  // not checked (a walker offset east of its lane, pushed south into a
+  // tree trunk). If the full step lands inside a box, the along-lane
+  // part is kept when it is clear on its own, so the walker still gives
+  // way along the lane instead of freezing.
+  if (!p.lane) {
+    if (!p.obstacles || !pointInObstacles(p.x + mx, p.z + mz, p.obstacles)) { p.x += mx; p.z += mz; }
+    return;
+  }
+  if (p.lane.axis === 'x') {
+    const nextLat = clampLatOff((p.latOff || 0) + mz);
+    const testZ = p.lane.fixed + nextLat;
+    const newX = p.x + mx;
+    // The lateral coordinate follows latOff at once, not on the next
+    // frame's lane clamp: a stale z with a new x reads as inside a
+    // tree or on top of the other person for a whole frame.
+    if (!p.obstacles || !pointInObstacles(newX, testZ, p.obstacles)) { p.x = newX; p.latOff = nextLat; p.z = testZ; return; }
+    const oldZ = p.lane.fixed + (p.latOff || 0);
+    if (!pointInObstacles(newX, oldZ, p.obstacles)) { p.x = newX; return; }
+    // Both the full step and the along-lane step run into an obstacle
+    // (a tree behind the person being avoided): sidestep sideways
+    // around it instead of staying on top of the other person.
+    for (const s of [1, -1]) {
+      const sideLat = clampLatOff((p.latOff || 0) + s * 0.6);
+      if (sideLat === (p.latOff || 0)) continue;
+      if (!pointInObstacles(p.x, p.lane.fixed + sideLat, p.obstacles)) { p.latOff = sideLat; p.z = p.lane.fixed + sideLat; return; }
+    }
+  } else {
+    const nextLat = clampLatOff((p.latOff || 0) + mx);
+    const testX = p.lane.fixed + nextLat;
+    const newZ = p.z + mz;
+    if (!p.obstacles || !pointInObstacles(testX, newZ, p.obstacles)) { p.z = newZ; p.latOff = nextLat; p.x = testX; return; }
+    const oldX = p.lane.fixed + (p.latOff || 0);
+    if (!pointInObstacles(oldX, newZ, p.obstacles)) { p.z = newZ; return; }
+    for (const s of [1, -1]) {
+      const sideLat = clampLatOff((p.latOff || 0) + s * 0.6);
+      if (sideLat === (p.latOff || 0)) continue;
+      if (!pointInObstacles(p.lane.fixed + sideLat, p.z, p.obstacles)) { p.latOff = sideLat; p.x = p.lane.fixed + sideLat; return; }
+    }
+  }
+}
+export function separateCrowd(list) {
+  if (!list || list.length < 2) return;
+  // Two passes, the grid rebuilt each time: one pass leaves pairs
+  // closer than 0.5 m in a dense cluster (a push from a third walker
+  // can move someone back toward a pair already resolved), and the
+  // second pass settles them. Still O(n) with a tiny constant.
+  for (let pass = 0; pass < 2; pass++) {
+  const grid = new Map();
+  const n = list.length;
+  for (let i = 0; i < n; i++) {
+    const p = list[i];
+    if (!p || !p.group) continue;
+    const k = Math.floor(p.x) + ',' + Math.floor(p.z);
+    let arr = grid.get(k);
+    if (!arr) { arr = []; grid.set(k, arr); }
+    arr.push(i);
+  }
+  for (let i = 0; i < n; i++) {
+    const p = list[i];
+    if (!p || !p.group) continue;
+    const cx = Math.floor(p.x), cz = Math.floor(p.z);
+    for (let gx = cx - 1; gx <= cx + 1; gx++) {
+      for (let gz = cz - 1; gz <= cz + 1; gz++) {
+        const arr = grid.get(gx + ',' + gz);
+        if (!arr) continue;
+        for (const j of arr) {
+          if (j <= i) continue;
+          const q = list[j];
+          if (!q || !q.group) continue;
+          const dx = p.x - q.x, dz = p.z - q.z;
+          const d2 = dx * dx + dz * dz;
+          if (d2 >= SEP_DIST * SEP_DIST) continue;
+          let nx, nz, d;
+          if (d2 < 1e-6) {
+            // Exactly on top of each other: there is no line between
+            // them to push along, so split them on the x axis instead
+            // of leaving them coincident forever (the old code skipped
+            // this case entirely).
+            nx = 1; nz = 0; d = 0;
+          } else {
+            d = Math.sqrt(d2);
+            nx = dx / d; nz = dz / d;
+          }
+          const overlap = SEP_DIST - d;
+          // A standing person (speed 0: a chatter, a sitter, a member
+          // of staff) does not move; the walker gives way the whole
+          // overlap. A follower does not move either: its position is
+          // recomputed from its leader every frame, so a push on it is
+          // undone at once, and worse, the push is validated against
+          // the lane position while the follower really stands at its
+          // leader's side, so it can land inside a tree or a parked
+          // car, or on top of its leader. Push the leader (the whole
+          // group follows) or the stranger instead. Two followers of
+          // different groups are both pinned, so part their leaders.
+          // Both standing means a chat group standing close on purpose,
+          // so they are left alone.
+          const pFixed = !p.speed || p.leader;
+          const qFixed = !q.speed || q.leader;
+          if (pFixed && qFixed) {
+            if (p.leader && q.leader && p.leader !== q.leader) {
+              applyPush(p.leader, nx * overlap / 2, nz * overlap / 2);
+              applyPush(q.leader, -nx * overlap / 2, -nz * overlap / 2);
+            }
+            continue;
+          }
+          if (pFixed) applyPush(q, -nx * overlap, -nz * overlap);
+          else if (qFixed) applyPush(p, nx * overlap, nz * overlap);
+          else { applyPush(p, nx * overlap / 2, nz * overlap / 2); applyPush(q, -nx * overlap / 2, -nz * overlap / 2); }
+        }
+      }
+    }
+  }
+  }
 }
 // A spawn point clear of every obstacle: resample inside the bounds
 // until the point is clear. A few tries is always enough for the
@@ -358,13 +524,24 @@ export function makePedestrian(opts) {
       const spot = clearSpawn(o.bounds, o.lane, o.obstacles);
       o.x = spot.x; o.z = spot.z;
     }
+    // A follower spawns at the leader's side, not on top of the leader:
+    // the leader-follow step in updatePedestrian only moves it there on
+    // the first frame, so before that the pair reads as two people in
+    // the same spot (and a standing group never moves at all, so it
+    // stays that way). Offset o.x / o.z here so both the rigged build
+    // and the primitive build below start at the side spot.
+    if (o.leader && o.latOffset && o.x !== undefined && o.z !== undefined) {
+      const hd = o.heading !== undefined ? o.heading : (o.leader.heading || 0);
+      o.x += Math.cos(hd) * o.latOffset;
+      o.z += -Math.sin(hd) * o.latOffset;
+    }
     // Realistic people first: if a rigged crowd model is loaded, build a
     // real person from it (proper proportions, real walk cycle). If the
     // models are not loaded yet, build the primitive figure below and
     // queue it for an upgrade to a rigged clone when they arrive.
     try {
       const rigged = makeRiggedPerson(o);
-      if (rigged) { rigged.baseY = o.baseY || 0; rigged.obstacles = o.obstacles || null; return rigged; }
+      if (rigged) { rigged.baseY = o.baseY || 0; rigged.obstacles = o.obstacles || null; rigged.latOff = 0; return rigged; }
     } catch (e) { /* fall through to the primitive figure */ }
     // Age is a decade (20s, 30s, 40s, 50s), shared with the rigged
     // crowd (crowd.js pickAge/ageTraits): it sets the walk speed, the
@@ -495,6 +672,7 @@ export function makePedestrian(opts) {
       phone, pockets, bags: bagCount, age, idle: !!o.idle,
       heading, bounds, lane, look, body: bodyType,
       obstacles: o.obstacles || null,
+      latOff: 0,
       skinColor, hairColor, coatColor, legColor,
       x: startX,
       z: startZ,
@@ -524,8 +702,26 @@ export function updatePedestrian(p, dt) {
   if (p.leader) {
     const l = p.leader;
     const lx = Math.cos(l.heading), lz = -Math.sin(l.heading); // lateral
-    p.x = l.x + lx * p.latOffset;
-    p.z = l.z + lz * p.latOffset;
+    const sx = Math.sin(l.heading), sz = Math.cos(l.heading); // along heading
+    // The follower stands at the leader's side. If that spot is inside
+    // a parked car, tree or lamp, fall behind the leader (single file)
+    // instead, and if that is blocked too, try the leader's other side.
+    // The fallback steps are the group spacing plus 0.25 m of clear-
+    // ance, not the spacing itself: a tree box is 0.55 m half wide, the
+    // same as the spacing, so a fallback at exactly the spacing lands
+    // on the box edge (which still counts as inside) and the follower
+    // would revert onto its leader. Any of these keeps the group
+    // together and out of the furniture.
+    let nx = l.x + lx * p.latOffset, nz = l.z + lz * p.latOffset;
+    if (p.obstacles && obstacleAt(nx, nz, p.obstacles)) {
+      const fb = (Math.abs(p.latOffset) || 0.55) + 0.25;
+      // Behind the leader, but still on this follower's own side: two
+      // followers of one leader must not share one behind spot, or
+      // they stand on top of each other there instead of at the side.
+      nx = l.x - sx * fb + lx * p.latOffset; nz = l.z - sz * fb + lz * p.latOffset;
+      if (obstacleAt(nx, nz, p.obstacles)) { nx = l.x - lx * fb; nz = l.z - lz * fb; }
+    }
+    p.x = nx; p.z = nz;
     p.heading = l.heading;
     p.speed = l.speed;
   } else {
@@ -536,11 +732,11 @@ export function updatePedestrian(p, dt) {
       if (ln.axis === 'x') {
         if (p.x > ln.max) p.x = ln.min;
         if (p.x < ln.min) p.x = ln.max;
-        p.z = ln.fixed;
+        p.z = ln.fixed + (p.latOff || 0);
       } else {
         if (p.z > ln.max) p.z = ln.min;
         if (p.z < ln.min) p.z = ln.max;
-        p.x = ln.fixed;
+        p.x = ln.fixed + (p.latOff || 0);
       }
     } else {
       const b = p.bounds;
@@ -550,15 +746,68 @@ export function updatePedestrian(p, dt) {
       if (p.z < b.minZ) p.z = b.maxZ;
     }
   }
-  // Furniture the crowd must walk around: if this step (or the
-  // leader's step, for a follower) would land inside a desk, bench or
-  // pillar, stay where you are. A free walker turns away, so the crowd
-  // flows around the furniture instead of through it. The upgrade in
+  // Furniture and street objects the crowd must walk around: if this
+  // step (or the leader's step, for a follower) would land inside a
+  // desk, bench, pillar, parked car, tree or lamp, stay where you are.
+  // A free walker turns away, so the crowd flows around the furniture
+  // instead of through it. A lane walker sidesteps around it instead:
+  // the lane clamp would undo a plain sidestep next frame, so the
+  // offset lives in p.latOff, which the clamp honours, and it eases
+  // back to the lane once the way ahead is clear. The upgrade in
   // crowd.js keeps p.obstacles on the person, so this survives the
   // swap from a primitive figure to a rigged one.
-  if (p.obstacles && pointInObstacles(p.x, p.z, p.obstacles)) {
+  const hitBox = p.obstacles ? obstacleAt(p.x, p.z, p.obstacles) : null;
+  if (hitBox) {
     p.x = oldX; p.z = oldZ;
     if (!p.leader && !p.lane) p.heading += Math.PI + (Math.random() - 0.5) * 1.2;
+    else if (!p.leader && p.lane) {
+      // Sidestep to the far edge of the box on the walker's own side,
+      // so the next step clears it: the side away from the box centre,
+      // or the lane's outward side when the walker is dead centre on
+      // it (a tree planted on the lane). If that edge is itself inside
+      // another box, try the other side; if both are blocked, stay put
+      // this frame and try again (the streets always leave a gap).
+      const isX = p.lane.axis === 'x';
+      const lat = isX ? oldZ : oldX;
+      const lo = isX ? hitBox.minZ : hitBox.minX;
+      const hi = isX ? hitBox.maxZ : hitBox.maxX;
+      const centre = (lo + hi) / 2;
+      let side = lat >= centre ? 1 : -1;
+      if (Math.abs(lat - centre) < 0.05) side = p.lane.outward || (p.lane.fixed >= 0 ? 1 : -1);
+      const fixed = p.lane.fixed;
+      for (const s of [side, -side]) {
+        const edge = s > 0 ? hi + 0.1 : lo - 0.1;
+        const next = Math.max(-SEP_LATOFF_MAX, Math.min(SEP_LATOFF_MAX, edge - fixed));
+        const tx = isX ? oldX : fixed + next;
+        const tz = isX ? fixed + next : oldZ;
+        if (!pointInObstacles(tx, tz, p.obstacles)) {
+          p.latOff = next;
+          // Move out of the box at once, not on the next frame's lane
+          // clamp: a stale coordinate with the new offset reads as
+          // still inside the tree for a whole frame.
+          if (isX) p.z = fixed + next; else p.x = fixed + next;
+          break;
+        }
+      }
+    }
+  } else if (p.latOff) {
+    // Ease back to the lane once the lane itself is clear at this
+    // point, so the walker drifts back after passing the parked car
+    // or tree instead of staying offset forever. The check is the
+    // lane-centre position at the walker's own along-lane coordinate,
+    // not a point ahead: a point ahead can be past the lamp while the
+    // walker is still alongside it, and easing back then would put
+    // the walker inside the lamp.
+    let cx, cz;
+    if (p.lane && p.lane.axis === 'x') { cx = p.x; cz = p.lane.fixed; }
+    else if (p.lane) { cx = p.lane.fixed; cz = p.z; }
+    else { cx = p.x + Math.sin(p.heading) * 0.6; cz = p.z + Math.cos(p.heading) * 0.6; }
+    if (!pointInObstacles(cx, cz, p.obstacles)) {
+      const step = 0.8 * dt;
+      p.latOff -= Math.sign(p.latOff) * Math.min(Math.abs(p.latOff), step);
+      if (Math.abs(p.latOff) < 0.01) p.latOff = 0;
+      if (p.lane) { if (p.lane.axis === 'x') p.z = p.lane.fixed + p.latOff; else p.x = p.lane.fixed + p.latOff; }
+    }
   }
   // The limb swing is tied to the walking speed (a brisk walk swings
   // faster than a stroll) and each pedestrian has its own phase, so no
