@@ -1,12 +1,13 @@
-# Realistic street crowd - Ara 3D Gen
+# Realistic people - Ara 3D Gen
 
-Six realistic humans for the street crowd in THE LAST SIGNAL, generated
-with Ara 3D Gen (ara3d 0.28.0, MIT licence, MakeHuman-based, no account
-or payment needed). Main characters (Jade, Caleb, Nurse, Walter, the
-player) and role people (staff, officers, guards, vendors) and sitters
-keep the Quaternius rigs; see crowd.js for which set each person uses.
+Realistic humans for THE LAST SIGNAL, generated with Ara 3D Gen
+(ara3d 0.28.0, MIT licence, MakeHuman-based, no account or payment
+needed). The main characters (the player, Jade, Caleb, Nurse) use Ara
+models; role people (staff, officers, guards, vendors) and sitters
+keep the Quaternius rigs, and Walter stays the static Sam scan; see
+crowd.js and game.js for which set each person uses.
 
-## The six people
+## The six street crowd people
 
 - crowd-m1.glb: man, 28, African, short hair, street tee and jeans, sneakers
 - crowd-m2.glb: man, 45, African, buzz cut, stubble, casual suit, loafers
@@ -25,21 +26,60 @@ from the files at load time by crowd.js.
 - f1 1.30 MB, 27,306 tris (braids); f2 1.04 MB, 15,333 tris; f3 0.99 MB, 13,254 tris
 - Total about 6.0 MB for the set. Raw exports were 4.8 to 7.9 MB each.
 
+## The four main characters
+
+- player.glb: man, 28, African, short hair, navy shirt, dark trousers,
+  white sneakers. The player: navy is the spec, baked in.
+- jade.glb: woman, 26, Saxon, brown ponytail, slate tee, dark jeans,
+  white sneakers. Her slate look, kept from the old model.
+- caleb.glb: man, 30, Saxon, short hair, orange tee, green jeans, white
+  sneakers. His orange and green, kept from the old model. The game
+  adds his navy NYPD cap and gold badge in code (game.js).
+- nurse.glb: woman, 30, African, teal scrubs, stethoscope, white
+  sneakers. Built from the "The Nurse" preset with African features.
+
+All face +Z with feet at y=0. Clips: Walk, Idle, Talk with gestures,
+Phone call, Texting, Sit idle (chair). The player is normalised to
+1.68 m by player.js; Jade, Caleb and Nurse to 1.68 m by game.js.
+The player keeps his own sneakers (the model's Sneaker meshes, hidden
+while lying); the train cast patrols the car on the Walk clip.
+
+## Size (after slimming)
+
+- player 3.46 MB (high detail); jade 2.49 MB, caleb 2.32 MB,
+  nurse 2.37 MB (medium detail). Total about 10.6 MB for the four.
+  Raw exports were 7.8 to 14.1 MB each.
+
 ## How they were made (so a re-export stays correct)
 
-1. Export low detail with the six clips:
-   npx ara3d export --params params/<id>.json --formats glb --detail low
+1. Export with the six clips:
+   npx ara3d export --params params/<id>.json --formats glb
    --animations walk,idle,talk_gestures,phone_call,texting,sit_idle
+   --detail low (crowd) / medium (Jade, Caleb, Nurse) / high (player)
 2. Simplify the mesh first, on the original file:
-   npx gltfpack -i raw.glb -o gp.glb -si 0.2 -noq
+   npx gltfpack -i raw.glb -o gp.glb -si 0.2 -noq (crowd)
+   -si 0.4 -noq (Jade, Caleb, Nurse) / -si 0.5 -noq (player)
 3. Strip morph targets, the weights animation channels that drive them,
-   and normal maps (gltf-transform script), then shrink textures:
-   npx @gltf-transform/cli resize final.glb slim.glb --width 256 --height 256
+   and normal maps (gltf-transform script, with prune() so the orphaned
+   morph accessors are dropped), then shrink textures:
+   npx @gltf-transform/cli resize final.glb slim.glb --width 256 --height 256 (crowd)
+   --width 512 --height 512 (main characters)
 
 Order matters: stripping the morphs first makes gltfpack reject the
 file, because the clips carry a weights channel. Do not use gltfpack
 -tc (KTX2 textures need a loader the game does not have) or -c
 (meshopt compression). The -noq flag keeps the output unquantised for
-maximum loader compatibility.
+maximum loader compatibility. Without prune() the stripped file stays
+huge: gltfpack densifies the sparse morph targets (34 per primitive,
+about 19 MB on the player), and only prune() drops them.
+
+Outfit colours: a top + bottom pair collapses into a single "Outfit"
+(casual suit) texture and the garment colours are ignored. To keep
+separate garments with their own colours, use an outfit set instead:
+outfit "set_street_tee_jeans" keeps "Oversized tee" and "Baggy jeans"
+as separate materials, and garmentStyles colours apply to each. The
+player keeps the collapsed casual suit because its default navy shirt
+and dark trousers already match his spec. The Nurse preset keeps its
+own scrubs and stethoscope; only ethnicity, age and skin are overridden.
 
 Author: Moshood Sodiq Olasunkanmi.
