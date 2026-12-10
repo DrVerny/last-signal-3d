@@ -530,6 +530,11 @@ export function buildAstoriaReal(scene) {
       furn.addGeometry(canopy, m, [0.2, 0.45, 0.2]);
       canopy.dispose();
       meta.trees++;
+      // Solid: the trunk is a real obstacle on the sidewalk, so the
+      // player cannot walk through it. The box is the trunk itself;
+      // resolveMove adds the player's own radius. Added after
+      // meta.colliders is set (buildings only), so that count stays 334.
+      colliders.push({ x0: p[0] - 0.25, z0: p[1] - 0.25, x1: p[0] + 0.25, z1: p[1] + 0.25 });
     }
     const lampPts = samplePolyline(clipped, 60, 6.5, 30).concat(samplePolyline(clipped, 60, -6.5, 60));
     for (const p of lampPts) {
@@ -543,6 +548,9 @@ export function buildAstoriaReal(scene) {
       furn.addGeometry(head, m, [1.0, 0.8, 0.4]);
       head.dispose();
       meta.lamps++;
+      // Solid: the lamp post is a real obstacle on the sidewalk, like
+      // the tree trunks above.
+      colliders.push({ x0: p[0] - 0.2, z0: p[1] - 0.2, x1: p[0] + 0.2, z1: p[1] + 0.2 });
     }
     if (meta.trees > 0 || meta.lamps > 0) {
       const furnMesh = new THREE.Mesh(furn.build(), FURNITURE_MAT);
