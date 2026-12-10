@@ -318,17 +318,54 @@ const PED_SKINS = [0x2e1a0e, 0x5a3a22, 0x8a5a3a, 0xa06a42, 0xe8c8a8];
 
 function pick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
 
+// Furniture a crowd walker must never pass through: flat boxes on the
+// floor plan, { minX, maxX, minZ, maxZ }. A walker whose next step
+// would land inside one stays put and turns away instead, so people
+// walk around desks, benches and pillars instead of through them. The
+// boxes already include a person-width margin, so the check is a plain
+// point-in-box test.
+function pointInObstacles(x, z, obstacles) {
+  if (!obstacles) return false;
+  for (const b of obstacles) {
+    if (x >= b.minX && x <= b.maxX && z >= b.minZ && z <= b.maxZ) return true;
+  }
+  return false;
+}
+// A spawn point clear of every obstacle: resample inside the bounds
+// until the point is clear. A few tries is always enough for the
+// small obstacle lists a room passes in.
+function clearSpawn(bounds, lane, obstacles) {
+  const b = bounds || { minX: -20, maxX: 20, minZ: -20, maxZ: 20 };
+  let x = 0, z = 0;
+  for (let i = 0; i < 24; i++) {
+    if (lane && lane.axis === 'z') { x = lane.fixed; z = lane.min + Math.random() * (lane.max - lane.min); }
+    else if (lane) { x = lane.min + Math.random() * (lane.max - lane.min); z = lane.fixed; }
+    else { x = b.minX + Math.random() * (b.maxX - b.minX); z = b.minZ + Math.random() * (b.maxZ - b.minZ); }
+    if (!pointInObstacles(x, z, obstacles)) return { x, z };
+  }
+  return { x, z };
+}
+
 export function makePedestrian(opts) {
   try {
+    const o = opts || {};
+    // The terminal passes furniture the crowd must walk around (see
+    // home.js buildTerminal): pick a spawn point clear of it first, so
+    // nobody starts inside a bench or a desk. Both build paths below
+    // honour an explicit o.x / o.z, so the same point is used whether
+    // the person comes out rigged or primitive.
+    if (o.obstacles && o.x === undefined && o.z === undefined) {
+      const spot = clearSpawn(o.bounds, o.lane, o.obstacles);
+      o.x = spot.x; o.z = spot.z;
+    }
     // Realistic people first: if a rigged crowd model is loaded, build a
     // real person from it (proper proportions, real walk cycle). If the
     // models are not loaded yet, build the primitive figure below and
     // queue it for an upgrade to a rigged clone when they arrive.
     try {
-      const rigged = makeRiggedPerson(opts);
-      if (rigged) { rigged.baseY = (opts && opts.baseY) || 0; return rigged; }
+      const rigged = makeRiggedPerson(o);
+      if (rigged) { rigged.baseY = o.baseY || 0; rigged.obstacles = o.obstacles || null; return rigged; }
     } catch (e) { /* fall through to the primitive figure */ }
-    const o = opts || {};
     // Age is a decade (20s, 30s, 40s, 50s), shared with the rigged
     // crowd (crowd.js pickAge/ageTraits): it sets the walk speed, the
     // chance of grey hair and a slight height change, so the crowd
@@ -457,6 +494,7 @@ export function makePedestrian(opts) {
       group: g, legL, legR, armL, armR, headGroup, bagMeshes,
       phone, pockets, bags: bagCount, age, idle: !!o.idle,
       heading, bounds, lane, look, body: bodyType,
+      obstacles: o.obstacles || null,
       skinColor, hairColor, coatColor, legColor,
       x: startX,
       z: startZ,
@@ -482,6 +520,7 @@ export function updatePedestrian(p, dt) {
   // Try to upgrade any primitive pedestrians to rigged models, now
   // that the models may have finished loading.
   try { processUpgradeQueue(); } catch (e) { /* ignore */ }
+  const oldX = p.x, oldZ = p.z;
   if (p.leader) {
     const l = p.leader;
     const lx = Math.cos(l.heading), lz = -Math.sin(l.heading); // lateral
@@ -510,6 +549,16 @@ export function updatePedestrian(p, dt) {
       if (p.z > b.maxZ) p.z = b.minZ;
       if (p.z < b.minZ) p.z = b.maxZ;
     }
+  }
+  // Furniture the crowd must walk around: if this step (or the
+  // leader's step, for a follower) would land inside a desk, bench or
+  // pillar, stay where you are. A free walker turns away, so the crowd
+  // flows around the furniture instead of through it. The upgrade in
+  // crowd.js keeps p.obstacles on the person, so this survives the
+  // swap from a primitive figure to a rigged one.
+  if (p.obstacles && pointInObstacles(p.x, p.z, p.obstacles)) {
+    p.x = oldX; p.z = oldZ;
+    if (!p.leader && !p.lane) p.heading += Math.PI + (Math.random() - 0.5) * 1.2;
   }
   // The limb swing is tied to the walking speed (a brisk walk swings
   // faster than a stroll) and each pedestrian has its own phase, so no
