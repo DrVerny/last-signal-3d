@@ -434,13 +434,32 @@ export function makePedestrian(opts) {
     const heading = o.heading !== undefined ? o.heading : Math.random() * Math.PI * 2;
     const bounds = o.bounds || { minX: -20, maxX: 20, minZ: -20, maxZ: 20 };
     const lane = o.lane || null; // { axis: 'x'|'z', fixed, min, max }
+    // A lane walker starts spread along the lane, not bunched at one
+    // end: for a z lane the walker moves along z at x = fixed, for an
+    // x lane along x at z = fixed. The old init always spread along x
+    // and put z at fixed, so a z-lane crowd (the mission road drive,
+    // the trek) teleported to the far end of its lane on the first
+    // frame and the street the player drove through looked empty.
+    let startX, startZ;
+    if (lane && lane.axis === 'z') {
+      startX = lane.fixed;
+      startZ = lane.min + Math.random() * (lane.max - lane.min);
+    } else if (lane) {
+      startX = lane.min + Math.random() * (lane.max - lane.min);
+      startZ = lane.fixed;
+    } else {
+      startX = bounds.minX + Math.random() * (bounds.maxX - bounds.minX);
+      startZ = bounds.minZ + Math.random() * (bounds.maxZ - bounds.minZ);
+    }
+    if (o.x !== undefined) startX = o.x;
+    if (o.z !== undefined) startZ = o.z;
     const person = {
       group: g, legL, legR, armL, armR, headGroup, bagMeshes,
       phone, pockets, bags: bagCount, age, idle: !!o.idle,
       heading, bounds, lane, look, body: bodyType,
       skinColor, hairColor, coatColor, legColor,
-      x: o.x !== undefined ? o.x : (lane ? (Math.random() * (lane.max - lane.min) + lane.min) : (Math.random() * (bounds.maxX - bounds.minX) + bounds.minX)),
-      z: o.z !== undefined ? o.z : (lane ? lane.fixed : (Math.random() * (bounds.maxZ - bounds.minZ) + bounds.minZ)),
+      x: startX,
+      z: startZ,
       speed, phase: Math.random() * 6.28,
       baseY: o.baseY || 0,
       leader: o.leader || null, latOffset: o.latOffset || 0
