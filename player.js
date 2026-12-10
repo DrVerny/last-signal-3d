@@ -75,19 +75,19 @@ export function isTouchDevice() {
 }
 
 // ---------- Player avatar ----------
-// The player is a realistic rigged young man (Quaternius "Casual Male",
-// models/rigged/player-rigged.glb, CC0, 23-joint rig with Walk and Idle
-// clips), not the old boxy figure. The model loads asynchronously with
+// The player is a realistic rigged young man (Ara 3D Gen, models/ara/
+// player.glb, CC0, MakeHuman-based, full humanoid rig with Walk and
+// Idle clips), not the old boxy figure. The model loads asynchronously with
 // a 30-second timeout; until it arrives (or if it fails) a procedural
 // fallback figure stands in, so the game never hangs and the avatar is
 // never missing. The outer group is stable: getAvatar() returns it
 // immediately, and the rig (or the fallback) lives inside it, so every
-// caller (home, acts, driving) keeps working unchanged. The rig has
-// separate materials per part, so the shirt is tinted with the equipped
-// clothes colour and the skin with a realistic brown tone. The raw
-// file's Skin is near-black and its Face near-white (the pack's
-// placeholder colours), so both are recoloured on load.
-const PLAYER_MODEL = 'models/rigged/player-rigged.glb';
+// caller (home, acts, driving) keeps working unchanged. The outfit is
+// baked into the model's textures (navy shirt, dark trousers, white
+// sneakers, brown skin), so no skin, face or shirt recolour is done on
+// load; the store clothes tint only applies when a non-default outfit
+// is equipped (see refreshPlayerOutfit).
+const PLAYER_MODEL = 'models/ara/player.glb';
 const PLAYER_HEIGHT = 1.68; // target standing height in metres (5 feet 6 inches)
 const PLAYER_SKIN = 0x8a5a3a; // normal brown skin (user asked: dark brown to normal brown)
 let avatar = null;
@@ -108,30 +108,13 @@ let avatarRootRest = null;
 let avatarBones = null; // Map of bone name -> bone
 let avatarRestQuats = null; // Map of bone -> rest quaternion
 let avatarShirtMat = null; // the rig's shirt material, for re-tinting
-// White sneakers on the rigged model, measured in Node from the model
-// file in the Idle pose (rig-local units). The foot bones sit at the
-// ankles: FootL (0.205, 0.016, -0.180), FootR (-0.108, 0.016, -0.180).
-// The visible foot is a small dark patch centred at (0.207, 0.020,
-// -0.169) on the left and (-0.110, 0.020, -0.169) on the right, with
-// its sole at y -0.008, and the face (and toes) point to +Z. The shoe
-// is centred on the foot, its sole on the ground, its toe forward.
-// The sneakers are children of the rig, NOT of the foot bones: the
-// foot bones' local frames point in different directions (the bind
-// pose is mid-stride), so a bone-local offset put the old shoes inside
-// the leg or underground. Each frame the shoe follows its foot bone by
-// the bone's movement since the Idle pose (see updateSneakers).
-// ROOT CAUSE of the invisible shoes, measured in Node: the avatar
-// stands at y 0 but every roomShell floor is a 0.1 thick box with its
-// top at world y 0.10, so the old bind y 0.032 put the whole shoe
-// (world y -0.030 to 0.098) UNDER the floor, and the feet with it.
-// The shoe was white, in the scene and correctly placed, just buried.
-// The bind y 0.12 lifts the shoe so its bottom sits near the outdoor
-// ground (roads at y 0.02) and 0.086 m of white shoe shows above the
-// indoor floor. The feet themselves stay buried under room floors;
-// that is a separate avatar ground-level issue, not a shoe issue.
-const SNEAKER_IDLE_BONE = { FootL: [0.205, 0.016, -0.180], FootR: [-0.108, 0.016, -0.180] };
-const SNEAKER_BIND_POS = { FootL: [0.207, 0.12, -0.129], FootR: [-0.110, 0.12, -0.129] };
-let avatarSneakers = null; // [{ bone, group, bindBone, bindPos }] once rigged
+// The model's own white sneakers: the Ara model comes with sneakers
+// (meshes whose material name starts with "Sneaker"), so no shoes are
+// built in code. They are collected at load time into avatarSneakers
+// as { group } entries (no bone: they are skinned to the feet and move
+// with them, so updateSneakers has nothing to follow). setShoesVisible
+// hides them while lying, the same as the old code-built sneakers.
+let avatarSneakers = null; // [{ group }] once rigged, the model's Sneaker meshes
 function outfitColor() {
   try {
     const eq = getEquipped();
@@ -154,7 +137,16 @@ function avMat(color, roughness) {
 export function refreshPlayerOutfit() {
   try {
     const col = outfitColor();
-    if (avatarRigged && avatarShirtMat) { avatarShirtMat.color.copy(col); return; }
+    if (avatarRigged && avatarShirtMat) {
+      // The Ara outfit is baked (navy shirt, dark trousers). The
+      // material colour multiplies the texture, so the default tee
+      // leaves it white (no tint, the baked navy shows) and any other
+      // equipped outfit tints the whole outfit its colour.
+      let isTee = true;
+      try { const eq = getEquipped(); isTee = !eq || !eq.clothes || eq.clothes === 'tee'; } catch (e) { isTee = true; }
+      avatarShirtMat.color.set(isTee ? 0xffffff : col);
+      return;
+    }
     if (avatarParts && avatarParts.jacketMat) avatarParts.jacketMat.color.copy(col);
     let item = null;
     try { const eq = getEquipped(); if (eq && eq.clothes) item = ITEM_BY_ID[eq.clothes] || null; } catch (e) { item = null; }
@@ -633,60 +625,27 @@ async function loadPlayerRig() {
     const rig = gltf.scene;
     rig.userData.keepAlive = true;
     rig.traverse(o => { o.userData.keepAlive = true; });
-    // Recolour: skin and face to the player's skin tone, shirt to the
-    // equipped clothes colour. The raw file's Skin is near-black and
-    // its Face near-white, so without this the player would be a black
-    // silhouette with a white face. Materials are cloned so the source
-    // file is never mutated; the shirt clone is kept for re-tinting.
-    const matByName = {};
-    rig.traverse(o => {
-      if (o.isMesh && o.material && o.material.name && !matByName[o.material.name]) matByName[o.material.name] = o.material;
-    });
-    const tint = (names, colour) => {
-      for (const n of names) {
-        if (!matByName[n]) continue;
-        const m = matByName[n].clone();
-        m.color.setHex(colour);
-        rig.traverse(o => { if (o.isMesh && o.material && o.material.name === n) o.material = m; });
-        if (n === 'Shirt') avatarShirtMat = m;
-      }
-    };
-    // Skin is replaced with flat unlit MeshBasicMaterial in the
-    // player's skin tone, keeping its name so later lookups still work.
-    // The raw Skin is near-black (#1f1f1f) with no texture map, so
-    // cloning it as MeshStandardMaterial and tinting the colour keeps
-    // it lit: in the dim mansion the tinted standard material renders
-    // far darker than the colour value, and the skin read as very dark
-    // brown, close to black-brown. An unlit basic material renders the
-    // exact colour and stays bright in dim light. The flat look is
-    // fixed with per-vertex tonal variation instead of lighting (see
-    // addSkinToneVariation). The Face is not replaced here: it is
-    // painted with the realistic face texture by paintFaceOnMesh below.
+    // No recolour: the Ara model's skin, face, hair and outfit are
+    // baked photo textures (brown skin, real face, navy shirt, dark
+    // trousers, white sneakers), so nothing is tinted or painted on
+    // load. The "Outfit" material is kept for the store tint (see
+    // refreshPlayerOutfit): the default tee leaves it white, any other
+    // equipped outfit tints it. The material is used as loaded, not
+    // cloned, so the tint lands on the rig's own material.
     {
-      const m = new THREE.MeshBasicMaterial({ color: PLAYER_SKIN });
-      m.name = 'Skin';
-      rig.traverse(o => { if (o.isMesh && o.material && o.material.name === 'Skin') o.material = m; });
+      const matByName = {};
+      rig.traverse(o => {
+        if (o.isMesh && o.material && o.material.name && !matByName[o.material.name]) matByName[o.material.name] = o.material;
+      });
+      if (matByName['Outfit']) avatarShirtMat = matByName['Outfit'];
     }
-    rig.traverse(o => {
-      if (o.isMesh && o.material && o.material.name === 'Skin') addSkinToneVariation(o);
-      if (o.isMesh && o.material && o.material.name === 'Face') paintFaceOnMesh(o, true);
-    });
-    tint(['Shirt'], outfitColor().getHex());
     rig.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
-    // The Casual Male model has an oversized head: its Hair is wider than
-    // its shoulders and its Face is far wider than a real face, so from
-    // behind it reads as a wide flat brown disc about twice normal width.
-    // Shrink the head bone before the height is normalised, so the
-    // normalisation measures the corrected head.
-    rig.traverse(o => { if (o.isBone && o.name === 'Head') o.scale.setScalar(0.3); });
-    // Every clip carries a scale track for the Head bone, so the mixer
-    // would write the Head scale back to 1 every frame and undo the
-    // shrink. Strip the Head scale track from every clip so the 0.3 stays.
-    // The Fist scale tracks are stripped too: the Fist bones are scaled
-    // to FIST_SCALE below (see addJointedFingers) and the clips would
-    // otherwise write them back to 1.
+    // No head shrink: the Ara head is a realistic size already (the
+    // old Casual Male head was twice normal width and needed 0.3).
+    // Every clip carries a scale track for the Head bone, so strip it
+    // from every clip so the mixer cannot resize the head mid-walk.
     for (const clip of (gltf.animations || [])) {
-      clip.tracks = clip.tracks.filter(t => t.name !== 'Head.scale' && t.name !== 'FistL.scale' && t.name !== 'FistR.scale');
+      clip.tracks = clip.tracks.filter(t => t.name !== 'Head.scale');
     }
     // Normalise height to the player's height, then re-ground the feet.
     // The scale lives on the INNER rig group, never on the outer avatar
@@ -729,36 +688,13 @@ async function loadPlayerRig() {
       mixer = new THREE.AnimationMixer(rig);
       if (walkClip) walkAction = mixer.clipAction(walkClip);
       if (idleClip) idleAction = mixer.clipAction(idleClip);
-      rootBone = bones.get('Bone') || bones.get('Root') || null;
+      rootBone = bones.get('Hips') || bones.get('Bone') || bones.get('Root') || null;
       if (!rootBone) { for (const b of bones.values()) { rootBone = b; break; } }
       if (rootBone) rootRest = rootBone.position.clone();
     } catch (e) { mixer = null; walkAction = null; idleAction = null; }
-    // Jointed fingers on both hands. The face is already painted on the
-    // Face mesh (see the material step above), so no 3D face features
-    // are added. The hands are solid mitten blocks, so the fingers are
-    // children of the Fist bones. The Fist bones sit under the __fit
-    // node (scale 0.591), so a Fist child's world scale is 0.591 times
-    // the rig scale s. Pass that to the finger helper, not s alone, or
-    // the fingers render at 0.591 of their designed size. The Fist
-    // bones are scaled to FIST_SCALE first (see the note on the
-    // constant): it shrinks the oversized mitten so the whole hand
-    // measures about 0.19 m wrist to fingertip.
-    let fitScale = 1;
-    rig.traverse(o => { if (o.name === '__fit' && o.scale) fitScale = o.scale.x; });
-    for (const fistName of ['FistL', 'FistR']) {
-      const fb = bones.get(fistName);
-      if (fb) fb.scale.setScalar(FIST_SCALE);
-    }
-    addJointedFingers(bones.get('FistL'), fitScale * s, 1);
-    addJointedFingers(bones.get('FistR'), fitScale * s, -1);
-    // 3D face features on the Head bone (eyes, brows, nose, lips):
-    // the painted texture alone does not read live, so the player
-    // gets the same treatment as Jade. The Head bone scale is 0.3,
-    // so the total scale is 0.3 times the rig scale.
-    {
-      const headBone = bones.get('Head');
-      if (headBone) addFaceFeatures(headBone, 0.3 * s, PLAYER_FACE_LAYOUT, fitScale);
-    }
+    // No jointed fingers and no 3D face features: the Ara model has
+    // real finger bones and a real face (eyes, nose, mouth, brows) in
+    // its textures, so nothing is added to the hands or the Head bone.
     // A soft blob shadow under the feet, like the fallback had.
     const shadow = new THREE.Mesh(new THREE.CircleGeometry(0.42, 20), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.28, depthWrite: false }));
     shadow.name = 'groundShadow';
@@ -809,151 +745,20 @@ async function loadPlayerRig() {
     avatarBones = bones; avatarRestQuats = restQuats;
     avatarRigged = true;
     avatarParts = null;
-    // White sneakers on the rigged model: the model's own shoes are dark,
-    // so from behind the feet read as dark. The sneakers are children of
-    // the rig, NOT of the foot bones (see SNEAKER_IDLE_BONE above for
-    // why). Each sneaker is placed in rig-local space from the measured
-    // Idle-pose foot position, with its sole on the ground and its toe
-    // forward, and it follows its foot bone every frame (updateSneakers).
+    // The model's own white sneakers: collect every mesh whose
+    // material name starts with "Sneaker" (leather, midsole, outsole,
+    // laces, both feet). They are skinned to the feet, so they move
+    // with the Walk animation and need no follow logic; setShoesVisible
+    // hides them while lying. If none are found the shoes stay on.
     avatarSneakers = [];
-    // Weave texture for the white upper: a crosshatch that reads at
-    // 2-4 m. The old version was near-white on purpose and invisible
-    // live; this one is mid-grey at half strength, so the weave shows
-    // without the shoe reading grey. The ExtrudeGeometry UVs are
-    // arbitrary, so the repeat is kept coarse (2x1) to avoid moire.
-    // Round 3: the old lines were about 1 px at 3 m and too faint to
-    // read from the front, so they are darker and thicker now.
-    const weave = document.createElement('canvas');
-    weave.width = weave.height = 64;
-    {
-      const wc = weave.getContext('2d');
-      wc.fillStyle = '#f4f4f4';
-      wc.fillRect(0, 0, 64, 64);
-      wc.strokeStyle = 'rgba(80,80,80,0.8)';
-      wc.lineWidth = 2.2;
-      for (let i = -64; i <= 64; i += 8) {
-        wc.beginPath(); wc.moveTo(i, 0); wc.lineTo(i + 64, 64); wc.stroke();
-        wc.beginPath(); wc.moveTo(i + 64, 0); wc.lineTo(i, 64); wc.stroke();
+    rig.traverse(o => {
+      if ((o.isMesh || o.isSkinnedMesh) && o.material && o.material.name && o.material.name.indexOf('Sneaker') === 0) {
+        avatarSneakers.push({ group: o });
       }
-    }
-    const weaveTex = new THREE.CanvasTexture(weave);
-    weaveTex.wrapS = weaveTex.wrapT = THREE.RepeatWrapping;
-    weaveTex.repeat.set(2, 1);
-    if (THREE.SRGBColorSpace) weaveTex.colorSpace = THREE.SRGBColorSpace;
-    const shoeMat = new THREE.MeshBasicMaterial({ color: 0xffffff, map: weaveTex });
-    // Unlit dark, so the sole and midsole read dark from the front even
-    // in the dim train and mansion: the old lit standard material went
-    // near-black in shadow and near-white under a lamp, and the band
-    // vanished against the white upper.
-    const soleMat = new THREE.MeshBasicMaterial({ color: 0x1a1a1a });
-    const bandMat = new THREE.MeshBasicMaterial({ color: 0x111111 });
-    // Running-shoe upper: an extruded side profile (low tapered toe,
-    // higher heel, dipped ankle opening), not a plain box, so it reads
-    // as a real running shoe. The profile is drawn in XY (X = length,
-    // Y = height) and extruded across the width, then rotated so the
-    // length runs along Z with the toe forward. A small bevel rounds
-    // the edges. The measured profile is oversized: 0.54 m long by
-    // 0.28 m wide by 0.17 m tall in rig-local units, where a real shoe
-    // is about 0.28 x 0.10 x 0.10 m. The inner group below scales the
-    // whole shoe down to 0.31 m long, 0.16 m wide and 0.14 m tall
-    // (world, measured in Node). The sole bottom stays at group-local
-    // -0.09, so at the 0.12 bind height it sits at y 0.032 world and
-    // the shoe top at 0.176, showing 0.076 m above the indoor floor
-    // (0.10) and only a 0.012 m sliver of foot below the sole on the
-    // outdoor roads (0.02). Raising the bind would show more shoe
-    // indoors but leave a bare-foot strip outdoors, so it stays 0.12.
-    const shoeProfile = new THREE.Shape();
-    shoeProfile.moveTo(-0.27, 0);
-    shoeProfile.lineTo(-0.27, 0.15);
-    shoeProfile.quadraticCurveTo(-0.26, 0.17, -0.20, 0.165);
-    shoeProfile.lineTo(-0.12, 0.155);
-    shoeProfile.quadraticCurveTo(-0.05, 0.105, 0.03, 0.12);
-    shoeProfile.quadraticCurveTo(0.15, 0.105, 0.23, 0.06);
-    shoeProfile.quadraticCurveTo(0.27, 0.035, 0.27, 0);
-    shoeProfile.lineTo(-0.27, 0);
-    const shoeGeo = new THREE.ExtrudeGeometry(shoeProfile, { depth: 0.28, bevelEnabled: true, bevelThickness: 0.01, bevelSize: 0.01, bevelSegments: 2, steps: 1 });
-    shoeGeo.rotateY(-Math.PI / 2);
-    shoeGeo.translate(0.14, -0.06, 0);
-    const laceMat = new THREE.MeshBasicMaterial({ color: 0x222222 });
-    for (const boneName of ['FootL', 'FootR']) {
-      const foot = bones.get(boneName);
-      if (!foot) continue;
-      const group = new THREE.Group();
-      group.name = boneName === 'FootL' ? 'sneakerL' : 'sneakerR';
-      // The whole shoe lives in this inner group so the profile, toe
-      // cap and sole can be scaled down together: x 0.60 (width),
-      // y 0.80 (height), z 0.62 (length). updateSneakers only sets
-      // the outer group's position, so this scale is untouched by
-      // the follow logic. Position y -0.018 keeps the sole bottom
-      // at group-local -0.09: the sole bottom is -0.09 in inner
-      // units, scaled by 0.80 to -0.072, then lifted by -0.018.
-      const inner = new THREE.Group();
-      inner.scale.set(0.60, 0.80, 0.62);
-      inner.position.y = -0.018;
-      group.add(inner);
-      const shoe = new THREE.Mesh(shoeGeo, shoeMat);
-      shoe.castShadow = true; shoe.receiveShadow = true;
-      inner.add(shoe);
-      // Rounded toe cap: a flattened sphere at the front of the shoe.
-      const toeCap = new THREE.Mesh(new THREE.SphereGeometry(0.085, 14, 10), shoeMat);
-      toeCap.scale.set(1, 0.6, 0.9);
-      toeCap.position.set(0, 0.02, 0.22);
-      toeCap.castShadow = true;
-      inner.add(toeCap);
-      // Four lace strips across the top of the shoe, following its
-      // curve. Their heights are the profile top at each Z plus the
-      // 0.01 bevel plus half the strip thickness, so they sit just
-      // above the upper instead of buried inside it: at Z 0.10 the
-      // profile top is 0.108, at 0.05 and 0.00 it is 0.117, at -0.05
-      // it is 0.121. The instep slopes down toward the toe, so the
-      // strips tilt with it (rotation.x 0.25). The laces are dark and
-      // crossed: each strip is rotated alternately around Y so it
-      // runs diagonally across the instep, zigzagging like real
-      // laces. Round 3: the old 0.010 thick dark-grey strips were
-      // about 2 px at 3 m and foreshortened to nothing from a
-      // straight front view, so they are thicker (0.016), wider,
-      // darker and raised a little further off the upper.
-      // (Rotation is around Y, not Z: a Z rotation would tilt the
-      // strip up and down and bury one end in the shoe; a Y rotation
-      // keeps it flat on the instep while making the diagonal.)
-      const laceZ = [0.10, 0.05, 0.00, -0.05];
-      const laceY = [0.123, 0.132, 0.132, 0.136];
-      for (let i = 0; i < laceZ.length; i++) {
-        const lace = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.016, 0.028), laceMat);
-        lace.position.set(0, laceY[i] + 0.008, laceZ[i]);
-        lace.rotation.x = 0.25;
-        lace.rotation.y = (i % 2 === 0 ? 1 : -1) * 0.4;
-        inner.add(lace);
-      }
-      const sole = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.03, 0.58), soleMat);
-      sole.position.y = -0.075;
-      sole.castShadow = true;
-      inner.add(sole);
-      // Dark midsole band around the base of the visible shoe. The
-      // real sole sits with its bottom at world y 0.032, under the
-      // indoor floor top (0.10), so it is invisible from the front
-      // indoors; only the white upper shows. This band is a separate
-      // dark strip at the bottom of the visible shoe (world y about
-      // 0.098 to 0.138), so the shoe reads as having a dark sole
-      // from the front as well as the side. Round 3: the old band
-      // (0.34 x 0.03 x 0.60) stuck out only 0.012 m and ended flush
-      // with the white toe cap, so from the front it read as part of
-      // the white shoe. This one is wider, taller and longer than
-      // the upper and the toe cap, so it protrudes about 0.03 m at
-      // the sides and 0.027 m past the toe cap and wraps the base as
-      // a dark band. It does not move the sole or the bind height,
-      // so the shoe still sits on the floor exactly as before.
-      const midsole = new THREE.Mesh(new THREE.BoxGeometry(0.40, 0.05, 0.68), bandMat);
-      midsole.position.y = 0.020;
-      midsole.castShadow = true;
-      inner.add(midsole);
-      const bindPos = SNEAKER_BIND_POS[boneName];
-      group.position.set(bindPos[0], bindPos[1], bindPos[2]);
-      group.userData.keepAlive = true;
-      rig.add(group);
-      const bindBone = SNEAKER_IDLE_BONE[boneName];
-      avatarSneakers.push({ bone: foot, group, bindBone: new THREE.Vector3(bindBone[0], bindBone[1], bindBone[2]), bindPos: new THREE.Vector3(bindPos[0], bindPos[1], bindPos[2]) });
-    }
+    });
+    // Apply the store outfit tint now that the rig is live (the
+    // default tee leaves the baked navy outfit untinted).
+    refreshPlayerOutfit();
     // Re-apply the current pose on the rig (it may be lying or sitting).
     setAvatarPose(avatarPose);
   } catch (e) { try { console.error('Player rig failed to load, keeping the fallback:', e && e.message ? e.message : e); } catch (e2) { /* ignore */ } /* keep the fallback; the game never hangs on the avatar */ }
@@ -971,7 +776,8 @@ function restoreRiggedBones() {
 // Seat the rigged player: thighs forward, shins down, arms forward,
 // like the seated crowd. Deltas are on top of the rest rotations, in
 // degrees about each bone's local X axis (same numbers as Jade's seated
-// pose in crowd.js; this rig is the male counterpart of hers).
+// pose in crowd.js). Bone names are the Ara rig's: UpLeg is the thigh,
+// Leg the shin, Arm the upper arm, ForeArm the forearm, Spine the torso.
 function riggedSitPose() {
   if (!avatarBones || !avatarRestQuats) return;
   const deg = THREE.MathUtils.degToRad;
@@ -983,11 +789,11 @@ function riggedSitPose() {
     const dq = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), deg(d));
     bone.quaternion.copy(rest).multiply(dq);
   };
-  delta('UpperLegL', 70); delta('UpperLegR', 130);
-  delta('LowerLegL', -70); delta('LowerLegR', -90);
-  delta('ShoulderL', 45); delta('ShoulderR', 45);
-  delta('LowerArmL', -55); delta('LowerArmR', -55);
-  delta('Torso', -7);
+  delta('LeftUpLeg', 70); delta('RightUpLeg', 130);
+  delta('LeftLeg', -70); delta('RightLeg', -90);
+  delta('LeftArm', 45); delta('RightArm', 45);
+  delta('LeftForeArm', -55); delta('RightForeArm', -55);
+  delta('Spine', -7);
 }
 export function getAvatar() { return avatar || buildPlayerAvatar(); }
 export function detachAvatar() {
@@ -999,10 +805,10 @@ export function detachAvatar() {
 // then freeze it. The bind pose is mid-stride and the Walk clip freezes
 // mid-stride too, so lying from either leaves a foot or a hand sticking
 // up out of the bed. The Idle pose has none of that. The arms are then
-// angled down a touch (UpperArm local X -28, measured in Node) so the
+// angled down a touch (upper-arm local X -28, measured in Node) so the
 // forearms rest on the mattress beside the body instead of floating at
-// shoulder height. The sneakers are re-seated on the feet after the
-// pose moves them.
+// shoulder height. The model's own sneakers need no re-seating: they
+// are skinned to the feet.
 function riggedLiePose() {
   if (!avatarBones || !avatarRestQuats) return;
   try {
@@ -1031,7 +837,7 @@ function riggedLiePose() {
     const dq = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), deg(d));
     bone.quaternion.multiply(dq);
   };
-  delta('UpperArmL', -28); delta('UpperArmR', -28);
+  delta('LeftArm', -28); delta('RightArm', -28);
   updateSneakers();
 }
 
@@ -1137,20 +943,16 @@ export function setAvatarPose(pose) {
   if (pose !== 'lie') setGroundShadowVisible(true);
   setShoesVisible(pose !== 'lie');
 }
-// Keep the white sneakers on the feet: each sneaker is a child of the
-// rig, so it does not follow the Walk animation by itself. After the
-// mixer moves the bones, re-position each sneaker from its foot bone's
-// current rig-local position, keeping the same offset it had in the
-// Idle pose. The shoe stays flat (it never takes the bone's rotation),
-// so it reads as a shoe even while the foot swings and lifts.
-// The Y follow is damped to 0.75: measured in Node, the skinned foot
-// mesh rises only about two-thirds as much as the foot bone during the
-// swing (the foot rotates as it lifts), so following the bone's Y
-// exactly would float the shoe about 1 cm above the foot mid-stride.
+// Keep the white sneakers on the feet. The Ara model's own sneakers
+// are skinned to the feet, so they follow the Walk animation by
+// themselves and entries without a bone are skipped here. (The old
+// code-built sneakers were children of the rig, not of the foot bones,
+// so they needed this follow logic; that path is gone with them.)
 function updateSneakers() {
   if (!avatarSneakers || !avatarRig) return;
   const v = new THREE.Vector3();
   for (const s of avatarSneakers) {
+    if (!s.bone) continue;
     try {
       s.bone.getWorldPosition(v);
       avatarRig.worldToLocal(v);
