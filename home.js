@@ -811,17 +811,18 @@ function saveHomeGame(kind) {
   showHomeToast('Game saved - ' + (kind === 'mansion' ? 'The Mansion' : kind === 'safehouse' ? 'Safe House' : kind) + '. Balance: ' + moneyFmt(getBalance()));
 }
 // Where the avatar group goes to sleep, from the bed's spot. Measured
-// in Node from the posed rig: the rig's spine sits 0.13 below the group
-// origin and its torso back 0.29 below it, so the origin goes at y 0.91
-// and the back rests on the mattress top (0.625) instead of sinking
-// into it. The head bone sits 1.09 north of the feet, so the feet go at
-// the bed centre and the head lands on the pillow (centre z - 1.1). On
-// a double bed the head goes on one pillow (pillows at x +/-0.55); a
-// single bed has one pillow at the centre.
+// in Node from the posed Ara rig (diag-ara-lie.mjs): the rig's spine
+// sits 0.01 above the group origin and its torso back 0.12 below it, so
+// the origin goes at y 0.75 and the back rests on the mattress top
+// (0.625) instead of sinking into it. The head bone sits 1.53 north of
+// the feet, so the feet go 0.43 south of the bed centre and the head
+// lands on the pillow (centre z - 1.1). On a double bed the head goes
+// on one pillow (pillows at x +/-0.55); a single bed has one pillow at
+// the centre.
 function sleepSpot() {
   const b = currentBedPos;
-  if (!b) return { x: 0, y: 0.91, z: 0 };
-  return { x: b.w > 1.8 ? b.x - 0.55 : b.x, y: 0.91, z: b.z };
+  if (!b) return { x: 0, y: 0.75, z: 0.43 };
+  return { x: b.w > 1.8 ? b.x - 0.55 : b.x, y: 0.75, z: b.z + 0.43 };
 }
 function doSleep() {
   // Show the player sleeping: lay the avatar flat on his back on the
@@ -1071,11 +1072,14 @@ function buildPrologueDriveScene() {
     // Driver's seat, left side, sitting in the cabin. He is scaled to
     // 0.62, not 0.72: at 0.72 his head sat at about 1.28 m, right at the
     // cabin roof, so from the chase camera he read as sitting ON TOP of
-    // the car. At 0.62 his head is at about 1.10 m, the same height as
-    // the in-car camera (headPos), well under the roof, so he reads as
-    // sitting INSIDE the cabin, seen through the glass. His feet stay
-    // at y 0.02 on the car floor, so nothing clips below the car.
-    driver.position.set(-0.38, 0.02, 0.35);
+    // the car. The seat base is y 0.44, not 0.02: at 0.02 the rigged
+    // driver's head sat at 0.66 m, buried below the cabin floor (0.83)
+    // inside the solid lower body, and his feet dangled at y 0.04,
+    // below the body bottom (0.30), poking out from under the car. At
+    // 0.44 his head is at 1.08 m, the same height as the in-car camera
+    // (headPos), in the cabin and seen only through the glass, and his
+    // feet sit at 0.46 m, inside the body.
+    driver.position.set(-0.38, 0.44, 0.35);
     driver.rotation.set(0, 0, 0);
     driver.scale.set(0.62, 0.62, 0.62);
     plDriveCar.add(driver);
@@ -3053,7 +3057,12 @@ function seatTerminalFront() {
   try { if (driver.parent) driver.parent.remove(driver); } catch (e) { /* ignore */ }
   setAvatarPose('sit');
   driver.visible = true;
-  driver.position.set(-0.38, 0.02, 0.35);
+  // Driver's seat, left side, in the cabin. The seat base is y 0.44,
+  // not 0.02: at 0.02 his head sat buried below the cabin floor and
+  // his feet dangled below the body bottom, poking out from under
+  // the car. At 0.44 his head is at 1.08 m, the in-car camera height,
+  // seen only through the glass, and his feet sit inside the body.
+  driver.position.set(-0.38, 0.44, 0.35);
   driver.rotation.set(0, 0, 0);
   driver.scale.set(0.62, 0.62, 0.62);
   terminalFrontCar.add(driver);
