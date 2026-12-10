@@ -1,12 +1,22 @@
-// THE LAST SIGNAL - realistic crowd: background people built from the
-// same rigged Quaternius models as the main characters (Jade, Caleb,
-// Nurse), with variation so they are not identical clones. The models
-// are loaded once, shared across the whole game, and cloned per person
-// with a proper skinned-mesh clone (each clone gets its own skeleton and
-// AnimationMixer, so every person walks with their own phase). People
-// built before the models finish loading start as the old primitive
-// figure and are upgraded to a rigged clone when the models arrive, so
-// the crowd is never blocked on a download. CC0, see models/rigged/SOURCES.md.
+// THE LAST SIGNAL - realistic crowd: background people built from
+// rigged models, with variation so they are not identical clones. The
+// models are loaded once, shared across the whole game, and cloned per
+// person with a proper skinned-mesh clone (each clone gets its own
+// skeleton and AnimationMixer, so every person walks with their own
+// phase). People built before the models finish loading start as the
+// old primitive figure and are upgraded to a rigged clone when the
+// models arrive, so the crowd is never blocked on a download.
+//
+// Two model sets: the street crowd are realistic Ara 3D Gen humans
+// (ARA_DEFS, MIT, MakeHuman-based, GLB with animations), six base
+// people - three men and three women, Black and Saxon mixed, everyday
+// clothes - slimmed for phones (see models/ara/README.md). Role people
+// whose clothes must be an exact uniform colour (staff, officers,
+// guards, vendors) and everyone who sits (the symposium audience)
+// stay on the Quaternius rigs (CROWD_DEFS), whose palette can be
+// recoloured to the role colour and whose seated pose is measured.
+// Main characters (Jade, Caleb, Nurse, Walter, the player) are
+// untouched. Quaternius models: CC0, see models/rigged/SOURCES.md.
 import * as THREE from 'three';
 import { GLTFLoader } from './vendor/loaders/GLTFLoader.js';
 
@@ -36,6 +46,28 @@ const CROWD_DEFS = [
   { file: 'models/rigged/jade-rigged.glb', sex: 'f', height: 1.89, sitThighL: -60, sitThighR: -90, sitShinL: -70, sitShinR: -90, sitShoulder: 45, sitHipsY: 0.47 },
   { file: 'models/rigged/nurse-rigged.glb', sex: 'f', height: 1.53 },
   { file: 'models/rigged/walter-rigged.glb', sex: 'm', height: 1.36 }
+];
+// The realistic street crowd: Ara 3D Gen humans (ara3d 0.28.0, MIT),
+// six base people, low detail, slimmed for phones (gltfpack -si 0.2,
+// morph targets and normal maps stripped, textures 256px). Measured
+// in Node (diag-ara-measure): m1 1.86 m tee and jeans, m2 1.75 m suit,
+// m3 2.00 m suit, f1 1.63 m braids and casual suit, f2 1.63 m dress,
+// f3 1.78 m ponytail and casual suit; all face +Z with feet at y=0,
+// Walk 1.07 s and Idle 3.20 s clips, plus talk/phone/texting/sit
+// clips. Heights are measured from the files at load time (def.height
+// is left unset), not hardcoded, so a re-export stays correct. The
+// Ara models already have real faces, eyes, hair and fingers, so the
+// procedural face features and fingers are skipped for them (see
+// makeRiggedPerson). Their outfits are photo textures, so they are
+// NOT recoloured by applyLook: the variety is the six baked people
+// plus body type, age and height scaling.
+const ARA_DEFS = [
+  { file: 'models/ara/crowd-m1.glb', sex: 'm', ara: true },
+  { file: 'models/ara/crowd-m2.glb', sex: 'm', ara: true },
+  { file: 'models/ara/crowd-m3.glb', sex: 'm', ara: true },
+  { file: 'models/ara/crowd-f1.glb', sex: 'f', ara: true },
+  { file: 'models/ara/crowd-f2.glb', sex: 'f', ara: true },
+  { file: 'models/ara/crowd-f3.glb', sex: 'f', ara: true }
 ];
 // Clear 3D facial features for a crowd person, same as the main
 // characters (game.js): the Face texture does not read from the front,
@@ -239,7 +271,8 @@ function addCrowdFingers(group, rigScale, fitScale, skinHex) {
     }
   } catch (e) { /* fingers are cosmetic; never break the crowd */ }
 }
-let crowdModels = null; // [{ scene, animations, height, sex }]
+let crowdModels = null; // [{ scene, animations, height, sex }] (Quaternius)
+let araModels = null; // [{ scene, animations, height, sex, ara: true }] (Ara 3D Gen)
 let crowdReadyFlag = false;
 let crowdWaiters = [];
 const pendingUpgrades = [];
@@ -250,23 +283,20 @@ function loadOne(def) {
     loader.loadAsync(def.file),
     new Promise((_, reject) => setTimeout(() => reject(new Error('crowd model timed out: ' + def.file)), 30000))
   ]).then(gltf => {
-    // Jade (Casual Female) has an oversized head: its Hair is wider than
-    // its shoulders, so it reads as a wide flat disc about twice normal
-    // width. The Atlas models (Matt, Lis, Sam) read as chibi, with heads
-    // too big for their bodies, so they get a moderate shrink. Shrink the
-    // head bone before the model is used, so the height and the clones
-    // (via cloneSkinned) use the corrected head. Every clip on the Casual
-    // models carries a Head scale track that would write the scale back
-    // to 1 every frame, so strip that track from every clip so the shrink
-    // stays. (The Atlas clips carry no Head scale track, so the strip is
-    // a no-op for them, but it is kept so a future re-export of those
-    // models cannot undo the shrink either.)
+    // Head shrink (Quaternius only): Jade (Casual Female) has an
+    // oversized head, and the Atlas models read as chibi, so their
+    // heads are shrunk. The Ara models already have realistic head
+    // proportions, so they are never shrunk (headScale 1).
     let hasFaceHair = false;
-    gltf.scene.traverse(o => { if (o.isMesh && o.material && (o.material.name === 'Face' || o.material.name === 'Hair')) hasFaceHair = true; });
-    if (hasFaceHair) {
-      gltf.scene.traverse(o => { if (o.isBone && o.name === 'Head') o.scale.setScalar(0.3); });
-    } else {
-      gltf.scene.traverse(o => { if (o.isBone && o.name === 'Head') o.scale.setScalar(0.6); });
+    let headScale = 1;
+    if (!def.ara) {
+      gltf.scene.traverse(o => { if (o.isMesh && o.material && (o.material.name === 'Face' || o.material.name === 'Hair')) hasFaceHair = true; });
+      if (hasFaceHair) {
+        gltf.scene.traverse(o => { if (o.isBone && o.name === 'Head') o.scale.setScalar(0.3); });
+      } else {
+        gltf.scene.traverse(o => { if (o.isBone && o.name === 'Head') o.scale.setScalar(0.6); });
+      }
+      headScale = hasFaceHair ? 0.3 : 0.6;
     }
     for (const clip of (gltf.animations || [])) {
       clip.tracks = clip.tracks.filter(t => t.name !== 'Head.scale');
@@ -286,6 +316,7 @@ function loadOne(def) {
     // raw geometry bounds: Jade 0.0000, Matt 0.2450, Lis 0.2434,
     // Sam 0.2434.
     let groundY = Infinity;
+    let topY = -Infinity;
     try {
       gltf.scene.updateMatrixWorld(true);
       const gb = new THREE.Box3();
@@ -295,9 +326,15 @@ function loadOne(def) {
         o.computeBoundingBox();
         gb.copy(o.boundingBox).applyMatrix4(o.matrixWorld);
         if (gb.min.y < groundY) groundY = gb.min.y;
+        if (gb.max.y > topY) topY = gb.max.y;
       });
     } catch (e) { groundY = 0; }
     if (!isFinite(groundY)) groundY = 0;
+    if (!isFinite(topY)) topY = groundY;
+    // Real height: the Quaternius defs hardcode it (measured in Node);
+    // the Ara defs leave it unset and it is measured here from the
+    // skinned bounds, so a re-export stays correct.
+    const height = (def.height !== undefined && def.height !== null) ? def.height : (topY - groundY);
     // Capture the Atlas texture image: per-person recolouring repaints
     // the measured palette cells of this image (see ATLAS_CELLS below).
     // The image is read again lazily when a look is applied, so a slow
@@ -309,10 +346,14 @@ function loadOne(def) {
       });
     } catch (e) { /* ignore */ }
     return {
-      scene: gltf.scene, animations: gltf.animations || [], height: def.height, sex: def.sex, file: def.file, atlasImage,
-      // Head bone scale applied above (0.3 Casual, 0.6 Atlas): the face
-      // features divide their world sizes by headScale x rig scale.
-      headScale: hasFaceHair ? 0.3 : 0.6,
+      scene: gltf.scene, animations: gltf.animations || [], height, sex: def.sex, file: def.file, atlasImage,
+      // True for the Ara 3D Gen street crowd, false for the Quaternius
+      // role and seated rigs (see the header note).
+      ara: !!def.ara,
+      // Head bone scale applied above (0.3 Casual, 0.6 Atlas, 1 Ara):
+      // the face features divide their world sizes by headScale x rig
+      // scale. Ara people get no procedural face features at all.
+      headScale,
       // __fit scale and ground offset, measured above.
       fitScale, groundY,
     // Seated-pose angles for this model's rig (defaults fit the
@@ -334,10 +375,15 @@ function loadOne(def) {
 }
 // Start loading at import time, so the models are ready by the time the
 // player reaches the Terminal crowd. Failures are tolerated: the crowd
-// simply stays primitive for the models that did not load.
-export const crowdReadyPromise = Promise.all(CROWD_DEFS.map(loadOne)).then(list => {
-  crowdModels = list.filter(Boolean);
-  crowdReadyFlag = crowdModels.length > 0;
+// simply stays primitive for the models that did not load. Either set
+// loading is enough to start: street people fall back to the
+// Quaternius rigs when no Ara model loaded, and role people and
+// sitters simply wait for their own set.
+export const crowdReadyPromise = Promise.all([...CROWD_DEFS, ...ARA_DEFS].map(loadOne)).then(list => {
+  const loaded = list.filter(Boolean);
+  crowdModels = loaded.filter(m => !m.ara);
+  araModels = loaded.filter(m => m.ara);
+  crowdReadyFlag = loaded.length > 0;
   for (const cb of crowdWaiters) { try { cb(crowdReadyFlag); } catch (e) { /* ignore */ } }
   crowdWaiters = [];
   flushUpgrades();
@@ -387,18 +433,30 @@ export function cloneSkinned(source) {
   });
   return clone;
 }
-function pickModel(index, sexWanted) {
-  if (!crowdModels || !crowdModels.length) return null;
-  if (index !== undefined && index !== null) return crowdModels[((index % crowdModels.length) + crowdModels.length) % crowdModels.length];
+function pickModel(index, sexWanted, kind) {
+  // kind: 'ara' (realistic street crowd), 'quat' (Quaternius role and
+  // seated rigs), or undefined (street people: Ara first, Quaternius
+  // as the fallback when no Ara model loaded, so the crowd is never
+  // blocked on the new files). A kind that asked for a set with
+  // nothing loaded returns null instead of silently swapping sets:
+  // a guard must never become an Ara civilian, and a sitter must
+  // never become an Ara rig whose seated pose is not measured.
+  let pool;
+  if (kind === 'quat') pool = crowdModels || [];
+  else if (kind === 'ara') pool = araModels || [];
+  else if (index !== undefined && index !== null) pool = crowdModels || [];
+  else pool = (araModels && araModels.length) ? araModels : (crowdModels || []);
+  if (!pool.length) return null;
+  if (index !== undefined && index !== null) return pool[((index % pool.length) + pool.length) % pool.length];
   // Balance the sexes: pick a sex first (50/50), then a loaded model of
   // that sex, so the crowd is never all men or all women even if only
   // some models loaded. Fall back to any loaded model when none of the
   // chosen sex is available. A caller may ask for one sex outright
   // (the substation guards are addressed as gentlemen in the bluff).
   const sex = sexWanted || (Math.random() < 0.5 ? 'm' : 'f');
-  const ofSex = crowdModels.filter(m => m.sex === sex);
-  const pool = ofSex.length ? ofSex : crowdModels;
-  return pool[Math.floor(Math.random() * pool.length)];
+  const ofSex = pool.filter(m => m.sex === sex);
+  const pickFrom = ofSex.length ? ofSex : pool;
+  return pickFrom[Math.floor(Math.random() * pickFrom.length)];
 }
 function findBone(group, names) {
   let found = null;
@@ -416,7 +474,7 @@ function findBone(group, names) {
 // is per person, not per place, so no crowd is segregated by look.
 export const SKIN_TONES = [0x2e1a0e, 0x5a3a22, 0x8a5a3a, 0xa06a42, 0xe8c8a8]; // Black and Saxon, deep brown-black to warm fair beige
 export const HAIR_COLOURS = [0x141414, 0x3a2418, 0x6a4a2a, 0xc8a848, 0x8a8a8a, 0x6a2a1a];
-export const SHIRT_COLOURS = [0x1a1a1a, 0x222f45, 0x5a3a22, 0x8a2a22, 0x2a4a6a, 0x3a5a3a, 0xc8b89a, 0x555555, 0x3a2a4a, 0x2a6a4a];
+export const SHIRT_COLOURS = [0x1a1a1a, 0x222f45, 0x5a3a22, 0x8a2a22, 0x2a4a6a, 0x3a5a3a, 0xc8b89a, 0x555555, 0x3a2a4a, 0x2a6a4a, 0xd8b13a, 0xc05a2a, 0x7a2e5a];
 export const PANTS_COLOURS = [0x2a4a6a, 0x1a1a1a, 0x3a2a1a, 0x555555, 0x333333, 0x4a3a2a];
 // Body types: height is a multiplier on the normalised 1.68 m person
 // (nobody above 1.68 m; short about 1.48 m); width is a multiplier on
@@ -653,6 +711,10 @@ export function applyLook(group, model, look) {
 // Loaded crowd model entries, for tests and for callers that need to
 // inspect the models (may be null before the models finish loading).
 export function getCrowdModels() { return crowdModels; }
+// The loaded realistic street-crowd models (Ara 3D Gen), same shape
+// as getCrowdModels, for tests and for callers that need to inspect
+// them (may be null before the models finish loading).
+export function getAraModels() { return araModels; }
 // Whether a model's Atlas texture image has decoded far enough to
 // repaint (applyLook silently keeps the original material until it
 // has). Callers that build a person the moment the models land - the
@@ -671,7 +733,16 @@ export function atlasImageReady(model) {
 // null when no crowd model is loaded yet.
 export function makeRiggedPerson(opts) {
   const o = opts || {};
-  const model = pickModel(undefined, o.sex);
+  // Which rig set: an explicit kind wins (guards and sitters pass
+  // 'quat', see below); a person with an explicit coat colour is a
+  // role person whose clothes must be an exact uniform colour
+  // (staff, officers, the market vendor all pass coatColor), so they
+  // stay on the Quaternius rigs whose palette can be recoloured;
+  // everyone else is an anonymous street person and gets the
+  // realistic Ara rigs, falling back to Quaternius when no Ara model
+  // loaded.
+  const kind = o.kind || (o.coatColor !== undefined ? 'quat' : undefined);
+  const model = pickModel(undefined, o.sex, kind);
   if (!model) return null;
   try {
     const group = cloneSkinned(model.scene);
@@ -687,7 +758,11 @@ export function makeRiggedPerson(opts) {
     const look = o.look || pickLook();
     if (!o.look && Math.random() < traits.grey) look.hair = 0x8a8a8a;
     const body = o.body || pickBodyType();
-    applyLook(group, model, look);
+    // Recolour only the Quaternius rigs: their Atlas palette and
+    // Jade materials take a look. The Ara rigs wear baked photo
+    // outfits, so applyLook is a no-op for them anyway; the variety
+    // there is the six base people plus body type and age.
+    if (!model.ara) applyLook(group, model, look);
     // Normalise height to the model's real height, then apply the body
     // type: height on Y, width on X/Z, with a tiny jitter so two people
     // of the same type are not exactly alike. The age height factor
@@ -735,19 +810,24 @@ export function makeRiggedPerson(opts) {
       if (!rootBone) group.traverse(m => { if (!rootBone && m.isBone) rootBone = m; });
       if (rootBone) rootRest = rootBone.position.clone();
       headBone = findBone(group, ['Head', 'Neck']);
-      torsoBone = findBone(group, ['Torso']);
+      // The stoop leans on the torso: the Quaternius rigs have a
+      // 'Torso' bone, the Ara rigs lean on 'Spine1' instead.
+      torsoBone = findBone(group, ['Torso', 'Spine1']);
     } catch (e) { mixer = null; }
-    // Face and fingers for everyone: the same clear 3D features as the
-    // main characters, so no crowd face is blank and no hand is a
-    // mitten. The head bone scale is stored on the model (0.3 Casual,
-    // 0.6 Atlas); the layout is picked by model file.
-    try {
-      const layoutKey = CROWD_FACE_LAYOUT_BY_FILE[model.file];
-      const layout = layoutKey ? CROWD_FACE_LAYOUTS[layoutKey] : null;
-      const head = findBone(group, ['Head']);
-      if (head && layout) addCrowdFaceFeatures(head, (model.headScale || 0.6) * s, layout, look.skin, model.fitScale || 1);
-      addCrowdFingers(group, s, model.fitScale || 1, look.skin);
-    } catch (e) { /* cosmetic; never break the crowd */ }
+    // Face and fingers for the Quaternius rigs only: the same clear 3D
+    // features as the main characters, so no crowd face is blank and
+    // no hand is a mitten. The Ara rigs already have real faces, eyes,
+    // hair and fingers, so adding primitives on top would put a second
+    // set of eyes on a real face.
+    if (!model.ara) {
+      try {
+        const layoutKey = CROWD_FACE_LAYOUT_BY_FILE[model.file];
+        const layout = layoutKey ? CROWD_FACE_LAYOUTS[layoutKey] : null;
+        const head = findBone(group, ['Head']);
+        if (head && layout) addCrowdFaceFeatures(head, (model.headScale || 0.6) * s, layout, look.skin, model.fitScale || 1);
+        addCrowdFingers(group, s, model.fitScale || 1, look.skin);
+      } catch (e) { /* cosmetic; never break the crowd */ }
+    }
     // A phone in the right hand for phone users: a small dark box on the
     // fist bone, with the head tilted down. A shopping bag hangs from the
     // left fist. These ride the skeleton, so they swing with the walk.
@@ -774,26 +854,50 @@ export function makeRiggedPerson(opts) {
     }
     if (o.phone) speed *= 0.75;
     // The rigs face opposite ways in model space: the Atlas rigs
-    // (Matt, Lis, Sam) face -Z, the Casual rig (Jade) faces +Z. A
-    // walker must face the direction they move whichever rig they are,
-    // so the per-frame rotation adds PI for the Atlas rigs and nothing
-    // for Jade (see updatePedestrian in action.js).
+    // (Matt, Lis, Sam) face -Z, the Casual rig (Jade) and the Ara rigs
+    // face +Z. A walker must face the direction they move whichever
+    // rig they are, so the per-frame rotation adds PI for the Atlas
+    // rigs and nothing for Jade and Ara (see updatePedestrian in
+    // action.js). Ara files have no face-layout entry, so they fall
+    // through to faceYaw 0, which is their real facing.
     const faceLayoutKey = CROWD_FACE_LAYOUT_BY_FILE[model.file];
     const faceLayout = faceLayoutKey ? CROWD_FACE_LAYOUTS[faceLayoutKey] : null;
     const faceYaw = faceLayout && faceLayout.flipZ ? Math.PI : 0;
     const heading = o.heading !== undefined ? o.heading : Math.random() * Math.PI * 2;
     const bounds = o.bounds || { minX: -20, maxX: 20, minZ: -20, maxZ: 20 };
     const lane = o.lane || null;
+    // A lane walker starts spread along the lane, not bunched at one
+    // end: for a z lane the walker moves along z at x = fixed, for an
+    // x lane along x at z = fixed. The old init always spread along x
+    // and put z at fixed, so a z-lane crowd (the mission road drive,
+    // the trek) teleported to the far end of its lane on the first
+    // frame and the street the player drove through looked empty.
+    // (Same fix as makePedestrian in action.js.)
+    let startX, startZ;
+    if (lane && lane.axis === 'z') {
+      startX = lane.fixed;
+      startZ = lane.min + Math.random() * (lane.max - lane.min);
+    } else if (lane) {
+      startX = lane.min + Math.random() * (lane.max - lane.min);
+      startZ = lane.fixed;
+    } else {
+      startX = bounds.minX + Math.random() * (bounds.maxX - bounds.minX);
+      startZ = bounds.minZ + Math.random() * (bounds.maxZ - bounds.minZ);
+    }
+    if (o.x !== undefined) startX = o.x;
+    if (o.z !== undefined) startZ = o.z;
     return {
       group, mixer, rootBone, rootRest, headBone, torsoBone, rigged: true, faceYaw, idle: !!o.idle,
       // The model this person was built from, kept on the person so
       // callers (the substation guards) can reach the matching Idle
       // clip and retry the look without reverse-matching clips.
-      model,
+      // kind rides with it ('ara' or 'quat') so upgrades and rebuilds
+      // keep a role person on their rig and a street person on theirs.
+      model, kind: model.ara ? 'ara' : 'quat',
       phone: !!o.phone, pockets: !!o.pockets, bags: o.bags || 0, age, stoop: traits.stoop,
       heading, bounds, lane, look, body,
-      x: o.x !== undefined ? o.x : (lane ? (Math.random() * (lane.max - lane.min) + lane.min) : (Math.random() * (bounds.maxX - bounds.minX) + bounds.minX)),
-      z: o.z !== undefined ? o.z : (lane ? lane.fixed : (Math.random() * (bounds.maxZ - bounds.minZ) + bounds.minZ)),
+      x: startX,
+      z: startZ,
       speed, phase: Math.random() * 6.28,
       leader: o.leader || null, latOffset: o.latOffset || 0,
       legL: null, legR: null, armL: null, armR: null, headGroup: null, bagMeshes: []
@@ -891,7 +995,11 @@ function applySeatedPose(group, model) {
 // at a different offset from its group origin.
 export function makeSeatedPerson(opts) {
   const o = opts || {};
-  const model = pickModel(o.modelIndex);
+  // Sitters always use the Quaternius rigs: the seated pose is
+  // measured on those rigs (UpperLegL/LowerLegL bones), and the Ara
+  // rigs use different bone names, so an Ara sitter would fail the
+  // pose and return null.
+  const model = pickModel(o.modelIndex, undefined, 'quat');
   if (!model) return null;
   try {
     const group = cloneSkinned(model.scene);
@@ -973,7 +1081,13 @@ export function upgradePedestrian(p) {
     x: p.x, z: p.z, heading: p.heading, speed: p.speed,
     bounds: p.bounds, lane: p.lane, leader: p.leader, latOffset: p.latOffset,
     phone: p.phone, pockets: p.pockets, bags: p.bags, age: p.age,
-    look: p.look, body: p.body, idle: p.idle
+    look: p.look, body: p.body, idle: p.idle,
+    // Keep a role person on their rig: a uniformed officer or staff
+    // member who started as a primitive must upgrade to the
+    // Quaternius rig whose palette carries their uniform colour, not
+    // to an Ara civilian. A street person takes the street default
+    // (Ara first).
+    kind: p.uniform ? 'quat' : undefined
   });
   if (!rigged) return false;
   // Same culling guard as addStaff: an upgraded figure must not be
