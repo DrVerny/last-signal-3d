@@ -198,7 +198,10 @@ function updateOfficer(p, dt) {
       if (!p.sexFixAt || now - p.sexFixAt > 2000) {
         p.sexFixAt = now;
         try {
-          const r = makeRiggedPerson({ x: p.x, z: p.z, heading: p.heading, speed: p.speed, idle: true, look: p.look, body: p.body, age: p.age, sex: p.sexWanted, baseY: p.baseY || 0 });
+          // A uniformed officer or staff member rebuilds on the
+          // Quaternius rigs (their uniform colour lives in the
+          // recoloured palette); a street person keeps their rig.
+          const r = makeRiggedPerson({ x: p.x, z: p.z, heading: p.heading, speed: p.speed, idle: true, look: p.look, body: p.body, age: p.age, sex: p.sexWanted, baseY: p.baseY || 0, kind: p.uniform ? 'quat' : (p.model && p.model.ara ? 'ara' : undefined) });
           if (r) {
             const parent = p.group.parent;
             const pos = p.group.position.clone(), rot = p.group.rotation.clone();
@@ -432,7 +435,14 @@ function standUp() {
 function sitOnCouch() {
   if (prologueSeated || homeCallDone) return;
   if (!homeActive || homeKind !== 'mansion' || !homeCamera) return;
-  const dx = homeCamera.position.x - COUCH_SIT.x, dz = homeCamera.position.z - COUCH_SIT.z;
+  // From the player's ground position, not the camera: in third
+  // person the camera rides metres behind him, so a camera-based
+  // gate never passes even standing beside the couch (the same trap
+  // the train seats had). The Sit button already shows from the
+  // pre-camera-move position, so this only makes E and the tap agree
+  // with the button.
+  const pp = getPlayerPos() || { x: homeCamera.position.x, z: homeCamera.position.z };
+  const dx = pp.x - COUCH_SIT.x, dz = pp.z - COUCH_SIT.z;
   if (dx * dx + dz * dz > 2.2 * 2.2) { showHomeToast('Walk to the couch first.'); return; }
   prologueSeated = true;
   showHomeToast('You sit on the couch. The phone is beside you - tap its green button to answer.');
@@ -2176,8 +2186,16 @@ function buildMansion(scene) {
   // A ceiling fan turns above the coffee table.
   const liveRug = new THREE.Mesh(new THREE.BoxGeometry(4.5, 0.04, 3.2), mat(0x1a1a2a, { roughness: 1 }));
   liveRug.position.set(0.6, 0.12, -0.9); liveRug.receiveShadow = true; scene.add(liveRug);
-  addSofa(scene, 0.3, -0.2, 3.2, 0x2e4a8a, 'sofa', Math.PI);
-  addSofa(scene, 2.4, -1.2, 2.0, 0x2e4a8a, 'sofa2', -Math.PI / 2);
+  // The living-room sectional is sittable, like the chairs: the main
+  // couch (the prologue couch, COUCH_SIT) faces the TV, the side couch
+  // faces west. The seat is the couch itself, so tapping it, E, or the
+  // Sit down button sits the player on it from up close.
+  const mansionSofa = addSofa(scene, 0.3, -0.2, 3.2, 0x2e4a8a, 'sofa', Math.PI);
+  const mansionSofaSeat = registerSeat(scene, COUCH_SIT.x, COUCH_SIT.z, Math.PI, { w: 2.6, d: 1.2 });
+  mansionSofa.traverse((m) => { if (m.userData && m.userData.homeAction === 'sofa') m.userData.seatRef = mansionSofaSeat; });
+  const mansionSofa2 = addSofa(scene, 2.4, -1.2, 2.0, 0x2e4a8a, 'sofa2', -Math.PI / 2);
+  const mansionSofa2Seat = registerSeat(scene, 2.4, -1.2, -Math.PI / 2, { w: 1.2, d: 2.0 });
+  mansionSofa2.traverse((m) => { if (m.userData && m.userData.homeAction === 'sofa2') m.userData.seatRef = mansionSofa2Seat; });
   addCoffeeTable(scene, 0.3, -1.2, 1.4);
   addTV(scene, 0, 1.7, -4.85, 2.6, 'tv');
   addCeilingFan(scene, 0.3, -1.2);
@@ -3252,7 +3270,11 @@ function buildHotel(scene) {
   // table, a dark rug, and a ceiling fan above.
   const liveRug = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.04, 2.6), mat(0x1a1a2a, { roughness: 1 }));
   liveRug.position.set(1.8, 0.12, -1.4); liveRug.receiveShadow = true; scene.add(liveRug);
-  addSofa(scene, 1.8, -0.6, 2.4, 0x2e4a8a, 'sofa', Math.PI);
+  // The suite sofa is sittable, like the chairs: it faces the TV, and
+  // tapping it, E, or the Sit down button sits the player on it.
+  const suiteSofa = addSofa(scene, 1.8, -0.6, 2.4, 0x2e4a8a, 'sofa', Math.PI);
+  const suiteSofaSeat = registerSeat(scene, 1.8, -0.6, Math.PI, { w: 2.0, d: 1.2 });
+  suiteSofa.traverse((m) => { if (m.userData && m.userData.homeAction === 'sofa') m.userData.seatRef = suiteSofaSeat; });
   addCoffeeTable(scene, 1.8, -1.6, 1.2);
   addTV(scene, 1.8, 1.6, -3.35, 2.0, 'tv');
   addCeilingFan(scene, 1.8, -1.4);
@@ -5183,9 +5205,22 @@ function homeHandleTap(clientX, clientY) {
   else if (action === 'tv') showHomeToast('The TV is on - the news is all about the grid and the water.');
   else if (action === 'sofa' || action === 'sofa2') {
     // In the prologue, clicking the couch near it sits the player down
-    // next to the phone. Otherwise it is just a couch.
+    // next to the phone. Otherwise a couch with a registered seat sits
+    // him down on it, like a chair, but only from up close, so a tap
+    // from across the room does not teleport the player. A couch
+    // without a seat is just a couch.
     if (homePrologue && homeKind === 'mansion' && !homeCallDone && !prologueSeated) sitOnCouch();
-    else showHomeToast('Soft. You could nap here - but the city needs you.');
+    else if (hit.object.userData.seatRef) {
+      const seat = hit.object.userData.seatRef;
+      if (seat.occupied) showHomeToast('That seat is taken.');
+      else {
+        const pp = getPlayerPos() || { x: homeCamera.position.x, z: homeCamera.position.z };
+        const dx = pp.x - seat.x, dz = pp.z - seat.z;
+        if (dx * dx + dz * dz > 2.5 * 2.5) showHomeToast('Walk up to the couch first.');
+        else sitOnSeat(seat);
+      }
+    }
+    else if (!homeSeated) showHomeToast('Soft. You could nap here - but the city needs you.');
   }
   else if (action === 'seat') {
     // A chair or bench: tap it to sit down, but only from up close,
@@ -5309,10 +5344,23 @@ addEventListener('keydown', (e) => {
   // first (the key is then suppressed, so he stands beside the car
   // until he presses it afresh).
   if (terminalSeated && (k === 'w' || k === 'a' || k === 's' || k === 'd' || k === 'e')) getOutOfTerminalCar();
-  // E sits down on a nearby chair, or stands up from one. The Sit
-  // down button does the same for touch.
+  // E sits down on a nearby chair or couch, or stands up from one.
+  // The Sit down button does the same for touch. In the prologue,
+  // before the call, E near the couch sits him on it the prologue way
+  // (next to the phone), the same as the Sit button; anywhere else in
+  // the prologue it still finds the nearest chair.
   if (k === 'e' && !e.repeat) {
-    if (homeSeated) standUp();
+    if (homeSeated || prologueSeated) standUp();
+    else if (homePrologue && homeKind === 'mansion' && !homeCallDone && !prologueInBed) {
+      // From the player's ground position, not the camera: in third
+      // person the camera rides metres behind him, so a camera-based
+      // gate never passes near the couch (the same trap the train
+      // seats had). nearestHomeSeat already measures this way.
+      const pp = getPlayerPos() || (homeCamera ? { x: homeCamera.position.x, z: homeCamera.position.z } : null);
+      const dx = pp ? pp.x - COUCH_SIT.x : 99, dz = pp ? pp.z - COUCH_SIT.z : 99;
+      if (dx * dx + dz * dz < 1.8 * 1.8) sitOnCouch();
+      else { const s = nearestHomeSeat(1.8); if (s) sitOnSeat(s); }
+    }
     else { const s = nearestHomeSeat(1.8); if (s) sitOnSeat(s); }
   }
   if (k === 'r') homeResetView();
