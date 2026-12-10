@@ -11,7 +11,7 @@
 import * as THREE from 'three';
 import { canvas, renderer, disposeScene, showFrameErrorBanner, healMorphsIfDirty, healMorphInfluences } from './core.js';
 import { getBalance, moneyFmt, grantPayout, spendMoney, getEquippedCarDef, getFuel, refillFuel, consumeFuelMiles } from './economy.js';
-import { makeCrowd, makePedestrian, updatePedestrian, showBriefing } from './action.js';
+import { makeCrowd, makePedestrian, updatePedestrian, showBriefing, separateCrowd } from './action.js';
 import { makeSeatedPerson, updateSeatedPerson, onCrowdReady, pickLook, makeRiggedPerson } from './crowd.js';
 import { moveDelta, applyPlayerPresence, beginPlayerFrame, setPlayerPos, getPlayerPos, buildCar, buildPlayerCar, hasKey, giveKey, getAvatar, setAvatarPose, detachAvatar, setThirdPerson, resolveMove, addBoxCollider, clearPinchPointers } from './player.js';
 import { readingTimeMs, speakLine } from './speak.js';
@@ -22,6 +22,20 @@ let homeKind = null, homeOnLeave = null;
 let homeYaw = 0, homePitch = 0;
 let homeBounds = { x: [-6, 6], z: [-4, 4] };
 let homeColliders = []; // wall boxes for the current place, rebuilt by enterPlace
+// People are solid to the player on foot: the terminal crowd and the
+// room walkers (market crowd, staff, officers) get a small box each in
+// the player's collider list, so he cannot walk through a person. The
+// boxes are rebuilt from the live positions each step, so they follow
+// the walkers.
+function homePersonBoxes() {
+  const out = [];
+  const list = homeKind === 'terminal' ? terminalPedestrians : roomWalkers;
+  for (const p of list || []) {
+    if (!p || !p.group) continue;
+    out.push({ x0: p.x - 0.3, z0: p.z - 0.3, x1: p.x + 0.3, z1: p.z + 0.3 });
+  }
+  return out;
+}
 let homeStart = { x: 0, y: 1.7, z: 4, yaw: 0 };
 // Walkable exit doors: each room has a real, visible door the player
 // walks up to and through to leave, instead of only a UI button. A door
@@ -4833,7 +4847,8 @@ function homeAnimateFrame() {
   // keep-out below can put them back instead of letting them walk
   // through the bed.
   const prevPX = homeCamera.position.x, prevPZ = homeCamera.position.z;
-  const resolved = resolveMove(prevPX, prevPZ, mv.dx, mv.dz, homeColliders);
+  const people = homePersonBoxes();
+  const resolved = resolveMove(prevPX, prevPZ, mv.dx, mv.dz, people.length ? homeColliders.concat(people) : homeColliders);
   homeCamera.position.x = resolved.x; homeCamera.position.z = resolved.z;
   homeCamera.position.x = Math.max(homeBounds.x[0], Math.min(homeBounds.x[1], homeCamera.position.x));
   homeCamera.position.z = Math.max(homeBounds.z[0], Math.min(homeBounds.z[1], homeCamera.position.z));
@@ -5006,6 +5021,7 @@ function homeAnimateFrame() {
   // People cross the terminal concourse, going to work.
   if (homeKind === 'terminal') {
     for (const p of terminalPedestrians) updatePedestrian(p, dt);
+    separateCrowd(terminalPedestrians);
   }
   // Wind tunnel: the fan spins up while a test runs, the gauge needle
   // follows, and the test completes after a few seconds.
@@ -5053,6 +5069,7 @@ function homeAnimateFrame() {
   }
   // Police station / Navy barracks: officers and sailors walk the room.
   for (const p of roomWalkers) updateOfficer(p, dt);
+  separateCrowd(roomWalkers);
   // Sensor vault: the sensor lights blink, and the gauge needles follow
   // the live pressures from the valve room (re-read once a second).
   if (homeKind === 'sensorvault') {
