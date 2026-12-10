@@ -851,8 +851,14 @@ function seatPlayerInParkedCar(car, getOutPos, onGetOut, opts) {
   setAvatarPose('sit');
   driver.visible = true;
   // Driver's seat, left side, sitting in the cabin at the same 0.62
-  // scale as the drive, so his head stays under the cabin roof.
-  driver.position.set(-0.38, 0.02, 0.35);
+  // scale as the drive. The seat base is y 0.44, not 0.02: at 0.02 the
+  // rigged driver's head sat at 0.66 m, buried below the cabin floor
+  // (0.83) inside the solid lower body, invisible from outside, and
+  // his feet dangled at y 0.04, below the body bottom (0.30), poking
+  // out from under the car. At 0.44 his head is at 1.08 m, the in-car
+  // camera height (headPos), in the cabin and seen only through the
+  // glass, and his feet sit at 0.46 m, inside the body.
+  driver.position.set(-0.38, 0.44, 0.35);
   driver.rotation.set(0, 0, 0);
   driver.scale.set(0.62, 0.62, 0.62);
   car.add(driver);
@@ -6181,12 +6187,15 @@ function beginLotEntryDrive(toKey, onArrive, opts) {
   // Seat the driver in the car by hand, not through the parked seat:
   // there is no Get out button during the drive-in, so he cannot step
   // out mid-entry and strand the arrival. Escape or Skip parks at once.
+  // The seat base is y 0.44, the same raised seat as the parked seat:
+  // at 0.02 his head sat buried below the cabin floor and his feet
+  // dangled below the body.
   try {
     const driver = getAvatar();
     try { if (driver.parent) driver.parent.remove(driver); } catch (e) { /* ignore */ }
     setAvatarPose('sit');
     driver.visible = true;
-    driver.position.set(-0.38, 0.02, 0.35);
+    driver.position.set(-0.38, 0.44, 0.35);
     driver.rotation.set(0, 0, 0);
     driver.scale.set(0.62, 0.62, 0.62);
     car.add(driver);
@@ -6496,12 +6505,15 @@ function startTravelDrive(toKey, onArrive) {
     // Driver's seat, left side, sitting in the cabin. The driver is
     // scaled to 0.62, not 0.72: at 0.72 his head sat at about 1.28 m,
     // right at the cabin roof, so from the chase camera he read as
-    // sitting ON TOP of the car. At 0.62 his head is at about 1.10 m,
-    // the same height as the in-car camera (headPos), well under the
-    // roof, so he reads as sitting INSIDE the cabin, seen through the
-    // glass. His feet stay at y 0.02 on the car floor, so nothing
-    // clips below the car. He faces the car's forward (+z local).
-    driver.position.set(-0.38, 0.02, 0.35);
+    // sitting ON TOP of the car. The seat base is y 0.44, not 0.02:
+    // at 0.02 the rigged driver's head sat at 0.66 m, buried below
+    // the cabin floor (0.83) inside the solid lower body, and his
+    // feet dangled at y 0.04, below the body bottom (0.30), poking
+    // out from under the car. At 0.44 his head is at 1.08 m, the
+    // same height as the in-car camera (headPos), in the cabin and
+    // seen only through the glass, and his feet sit at 0.46 m,
+    // inside the body. He faces the car's forward (+z local).
+    driver.position.set(-0.38, 0.44, 0.35);
     driver.rotation.set(0, 0, 0);
     driver.scale.set(0.62, 0.62, 0.62);
     driveCar.add(driver);
