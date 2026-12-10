@@ -7,7 +7,7 @@ import { registerLipSyncHumans } from './lipsync.js';
 import { initSoundUI, setAmbient, setAmbientLevel, setTension, soundTick, sfxRepair, sfxTick, sfxPowerRestored, sfxBoom, sfxThud, sfxWhoosh, sfxHorn } from './sound.js';
 import { runQTE, runHoldQTE } from './qte.js';
 import { initZamaUI } from './zama.js';
-import { showActionBanner, hideActionBanner, showTrekGuide, hideTrekGuide, updateTrekGuide, flashScreen, dist2D, makeActionMarker, showBriefing, makePedestrian, updatePedestrian, makeCrowd, makePedestrianGroup } from './action.js';
+import { showActionBanner, hideActionBanner, showTrekGuide, hideTrekGuide, updateTrekGuide, flashScreen, dist2D, makeActionMarker, showBriefing, makePedestrian, updatePedestrian, makeCrowd, makePedestrianGroup, attachObstacles, separateCrowd } from './action.js';
 import { makeRiggedPerson, updateRiggedPerson, getCrowdModels, onCrowdReady, applyLook, atlasImageReady } from './crowd.js';
 import { grantPayout, openStore, getEquippedCarDef, getBalance, moneyFmt, spendMoney, getFuel, consumeFuelMiles } from './economy.js';
 import { moveDelta, applyPlayerPresence, beginPlayerFrame, setPlayerPos, getPlayerPos, buildCar, buildPlayerCar, hasKey, giveKey, getAvatar, setAvatarPose, detachAvatar, getZoom, setThirdPerson, resolveMove, addBoxCollider, clearPinchPointers } from './player.js';
@@ -3641,6 +3641,7 @@ function makeRoadShopfront(width) {
   return g;
 }
 function buildCityEnvironment() {
+  cityPedObstacles = [];
   // Road running east-west just beyond the north fence (z = -15). The
   // street looks like the photo: a GREEN TILED road (hexagonal tiles),
   // green bike lanes with bicycle symbols, "MAIN ST" painted on it,
@@ -3707,6 +3708,7 @@ function buildCityEnvironment() {
   for (const tx of [-38, -26, -14, -2, 10, 22, 34, 42]) {
     const tree = makeStreetTree();
     tree.position.set(tx, 0, -25.5); mission2.add(tree);
+    cityPedObstacles.push({ minX: tx - 0.55, maxX: tx + 0.55, minZ: -25.5 - 0.55, maxZ: -25.5 + 0.55 });
   }
   // Street lights along the road: real cobra-head lamps on the
   // sidewalks, alternating sides, so the road is lit at dusk like a real
@@ -3714,6 +3716,7 @@ function buildCityEnvironment() {
   for (const [lx, lz, lry] of [[-36, -6.0, Math.PI], [-18, -25.7, 0], [0, -6.0, Math.PI], [18, -25.7, 0], [36, -6.0, Math.PI]]) {
     const lamp = makeStreetLight(lry, 0.08);
     lamp.group.position.set(lx, 0, lz); mission2.add(lamp.group);
+    cityPedObstacles.push({ minX: lx - 0.45, maxX: lx + 0.45, minZ: lz - 0.45, maxZ: lz + 0.45 });
   }
   // Parked cars along the curb, so the street reads as busy without
   // blocking the driving lanes. The old bumper-to-bumper jam sat in the
@@ -3721,12 +3724,18 @@ function buildCityEnvironment() {
   // road looked packed. Now the lanes flow and the parked row is off
   // to the side, clear of traffic.
   for (let i = 0; i < 5; i++) {
+    const px = -30 + i * 9;
     const pc = makeStreetCar(parkCols[i % parkCols.length]);
-    pc.position.set(-30 + i * 9, 0, -7.5);
+    pc.position.set(px, 0, -7.5);
+    // Parallel-parked like the fuller row below: the old perpendicular
+    // cars stood across the near sidewalk, so the near-crowd lane ran
+    // straight through them. Parallel, the lane clears them.
+    pc.rotation.y = i % 2 === 0 ? Math.PI / 2 : -Math.PI / 2;
     mission2.add(pc);
-    // Solid: unrotated, so the sedan's length runs along z, shrunk
-    // 0.1 a side like the trek cars.
-    addBoxCollider(mission2Colliders, -30 + i * 9 - 0.825, -7.5 - 2.1, -30 + i * 9 + 0.825, -7.5 + 2.1);
+    // Solid: the quarter turn puts the sedan's length along x and its
+    // width along z, shrunk 0.1 a side like the trek cars.
+    addBoxCollider(mission2Colliders, px - 2.1, -7.5 - 0.825, px + 2.1, -7.5 + 0.825);
+    cityPedObstacles.push({ minX: px - 2.4, maxX: px + 2.4, minZ: -7.5 - 1.125, maxZ: -7.5 + 1.125 });
   }
   // Lively again after the widening: the same dressing was pushed 10 m
   // further from the road, so the street read as empty. Fill the wider
@@ -3738,12 +3747,14 @@ function buildCityEnvironment() {
   for (const tx of [-32, -20, -8, 4, 16, 28]) {
     const tree = makeStreetTree();
     tree.position.set(tx, 0, -25.5); mission2.add(tree);
+    cityPedObstacles.push({ minX: tx - 0.55, maxX: tx + 0.55, minZ: -25.5 - 0.55, maxZ: -25.5 + 0.55 });
   }
   // More lamps: six more on the far side, two more on the near side,
   // all clear of the trees above.
   for (const [lx, lz, lry] of [[-40, -25.7, 0], [-28, -25.7, 0], [-4, -25.7, 0], [8, -25.7, 0], [32, -25.7, 0], [40, -25.7, 0], [-18, -6.0, Math.PI], [18, -6.0, Math.PI]]) {
     const lamp = makeStreetLight(lry, 0.08);
     lamp.group.position.set(lx, 0, lz); mission2.add(lamp.group);
+    cityPedObstacles.push({ minX: lx - 0.45, maxX: lx + 0.45, minZ: lz - 0.45, maxZ: lz + 0.45 });
   }
   // A fuller parked line on both curbs, parallel like the first row.
   for (const [px, pz, faceEast] of [[-41, -7.5, true], [-16, -7.5, false], [10, -7.5, true], [25, -7.5, false], [40, -7.5, true], [-40, -22.5, false], [-20, -22.5, true], [0, -22.5, false], [10, -22.5, true], [30, -22.5, false]]) {
@@ -3752,6 +3763,7 @@ function buildCityEnvironment() {
     pc.rotation.y = faceEast ? Math.PI / 2 : -Math.PI / 2;
     mission2.add(pc);
     addBoxCollider(mission2Colliders, px - 2.1, pz - 0.825, px + 2.1, pz + 0.825);
+    cityPedObstacles.push({ minX: px - 2.4, maxX: px + 2.4, minZ: pz - 1.125, maxZ: pz + 1.125 });
   }
   // Benches and bins on the far sidewalk, in front of the shops. The
   // bench is long along x here, so it is turned by PI/2.
@@ -3759,10 +3771,12 @@ function buildCityEnvironment() {
     const bench = makeStreetBench();
     bench.rotation.y = Math.PI / 2;
     bench.position.set(bx, 0, -26.2); mission2.add(bench);
+    cityPedObstacles.push({ minX: bx - 1.2, maxX: bx + 1.2, minZ: -26.2 - 0.6, maxZ: -26.2 + 0.6 });
   }
   for (const bx of [-22, 0, 18]) {
     const bin = makeStreetBin();
     bin.position.set(bx, 0, -26.2); mission2.add(bin);
+    cityPedObstacles.push({ minX: bx - 0.65, maxX: bx + 0.65, minZ: -26.2 - 0.65, maxZ: -26.2 + 0.65 });
   }
   // A newsstand at the west end of the shop row and a food cart at the
   // east end, plus a bus stop sign by the shops.
@@ -3773,6 +3787,7 @@ function buildCityEnvironment() {
   nsRoof.position.y = 2.5; newsstand.add(nsRoof);
   const nsBoard = makeWallBoard('NEWS', '', 1.6, 0.5); nsBoard.position.set(0, 1.9, 0.78); newsstand.add(nsBoard);
   newsstand.position.set(-44, 0, -26); mission2.add(newsstand);
+  cityPedObstacles.push({ minX: -44 - 1.3, maxX: -44 + 1.3, minZ: -26 - 1.05, maxZ: -26 + 1.05 });
   const foodCart = new THREE.Group(); foodCart.name = 'foodCart';
   const fcBody = new THREE.Mesh(new THREE.BoxGeometry(1.0, 1.1, 1.8), stdMat({ color: 0xd8b13a, roughness: 0.8 }));
   fcBody.position.y = 0.85; fcBody.castShadow = true; foodCart.add(fcBody);
@@ -3783,8 +3798,10 @@ function buildCityEnvironment() {
     wheel.rotation.z = Math.PI / 2; wheel.position.set(0.5, 0.28, wz); foodCart.add(wheel);
   }
   foodCart.position.set(44, 0, -26); mission2.add(foodCart);
+  cityPedObstacles.push({ minX: 44 - 1.3, maxX: 44 + 1.3, minZ: -26 - 1.2, maxZ: -26 + 1.2 });
   const busPole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 2.4, 8), stdMat({ color: 0x3a4046, metalness: 0.6, roughness: 0.5 }));
   busPole.position.set(-6, 1.2, -25.8); mission2.add(busPole);
+  cityPedObstacles.push({ minX: -6 - 0.45, maxX: -6 + 0.45, minZ: -25.8 - 0.45, maxZ: -25.8 + 0.45 });
   const busBoard = makeWallBoard('BUS STOP', '', 1.6, 0.5); busBoard.name = 'busStop';
   busBoard.position.set(-6, 2.2, -25.8); mission2.add(busBoard);
   // Hydrants along the far curb, between the parked cars.
@@ -3833,8 +3850,8 @@ function buildCityEnvironment() {
   // with bags, plus small groups standing and chatting by the shops.
   // They walk along the street (lane axis x) and wrap at the ends, so
   // the crowd keeps entering and leaving.
-  const nearCrowd = makeCrowd({ count: 12, lane: { axis: 'x', fixed: -6.3, min: -44, max: 44 } });
-  const farCrowd = makeCrowd({ count: 20, lane: { axis: 'x', fixed: -25, min: -44, max: 44 } });
+  const nearCrowd = makeCrowd({ count: 12, lane: { axis: 'x', fixed: -6.3, min: -44, max: 44, outward: 1 } });
+  const farCrowd = makeCrowd({ count: 20, lane: { axis: 'x', fixed: -25, min: -44, max: 44, outward: -1 } });
   for (const p of [...nearCrowd, ...farCrowd]) { mission2.add(p.group); cityPedestrians.push(p); }
   // Standing groups chatting by the shop fronts on the far sidewalk.
   // Heading 0 lines the followers up along the sidewalk.
@@ -3907,6 +3924,14 @@ function buildCityEnvironment() {
     pick.group.position.set(-42 + i * 9.5 + (Math.random() * 3 - 1.5), 0, -40 - Math.random() * 12);
     mission2.add(pick.group);
   }
+  // Object collision for the city crowd: the lamps, trees, parked cars,
+  // benches, bins, newsstand, food cart and bus stop pole the lanes
+  // pass. Handed to every city pedestrian, so nobody walks through a
+  // lamp post or a parked car on the near curb.
+  attachObstacles(cityPedestrians, cityPedObstacles);
+  // Resolve any spawn overlap at build time, before the first frame,
+  // so two people never start on top of each other even for a frame.
+  separateCrowd(cityPedestrians);
 }
 
 // ---------- Mission map + travel (the adventure between missions) ----------
@@ -4075,6 +4100,16 @@ const DRIVE_MAX_SPEED = 12, DRIVE_CREEP_SPEED = 3, DRIVE_ROAD_LEN = 720;
 // fixes the sedan mesh that used to stay stuck to the camera).
 let driveCar = null;
 let travelParkedBoxes = []; // { x0, z0, x1, z1 } of every parked car placed in the travel scene, for the driving collision check
+// Object-vs-object collision on the streets (see the note at the top of
+// attachObstacles in action.js): the obstacle boxes pedestrians must
+// walk around, in the { minX, maxX, minZ, maxZ } form pointInObstacles
+// reads, already inflated by a person-width margin (0.3 m) so the point
+// test reads like a circle test. Collected where the dressing is placed
+// and handed to the crowds at the end of each scene build.
+let travelPedObstacles = [];
+let cityPedObstacles = [];
+let trekPedObstacles = [];
+let travelCrossers = []; // the pedestrians crossing the mission road, for the traffic and driving checks
 let travelThudAt = -10; // seconds (drive clock) of the last parked-car bump thud, so holding gas against a car does not thud every frame
 // Trekking: some legs are done on foot. The trek is a real walk through
 // the busy street (the green tiled MAIN ST, sidewalks, shops, parked
@@ -4768,6 +4803,7 @@ function buildTravelScene() {
   travelGroup = new THREE.Group();
   travelGroup.visible = false;
   scene.add(travelGroup);
+  travelPedObstacles = []; travelCrossers = [];
   // Area dressing groups (see DRIVE_AREAS): the road, traffic, parked
   // cars, trees and lamps below are shared by every drive; the city
   // road paint and each area's buildings live in their own group and
@@ -4853,6 +4889,7 @@ function buildTravelScene() {
       if (side === -1 && ((z <= -10 && z >= -300) || (z <= -360 && z >= -650))) continue; // left trees would stand inside the shop fronts
       const tree = makeStreetTree();
       tree.position.set(side * 9.5, 0, z); travelGroup.add(tree);
+      travelPedObstacles.push({ minX: side * 9.5 - 0.55, maxX: side * 9.5 + 0.55, minZ: z - 0.55, maxZ: z + 0.55 });
     }
   }
   // Pedestrians on the sidewalks, walking along the street in both
@@ -4863,8 +4900,8 @@ function buildTravelScene() {
   // street the player drives through is always full. Counts are capped
   // here on purpose: every person is a rigged figure with its own
   // walk clip, and more than this would drag on the phone.
-  const driveCrowd = makeCrowd({ count: 30, lane: { axis: 'z', fixed: 8.6, min: -710, max: 0 } });
-  const driveCrowd2 = makeCrowd({ count: 30, lane: { axis: 'z', fixed: -8.6, min: -710, max: 0 } });
+  const driveCrowd = makeCrowd({ count: 30, lane: { axis: 'z', fixed: 8.6, min: -710, max: 0, outward: 1 } });
+  const driveCrowd2 = makeCrowd({ count: 30, lane: { axis: 'z', fixed: -8.6, min: -710, max: 0, outward: -1 } });
   for (const p of [...driveCrowd, ...driveCrowd2]) { travelGroup.add(p.group); travelPedestrians.push(p); }
   // Standing groups: two or three people chatting on the sidewalk,
   // facing the road, holding the Idle clip instead of marching.
@@ -4879,7 +4916,7 @@ function buildTravelScene() {
   // lanes, not through the parked cars.
   for (const cz of [-90, -210, -330, -450, -570, -670]) {
     const p = makePedestrian({ lane: { axis: 'x', fixed: cz, min: -6.4, max: 6.4 } });
-    if (p) { travelGroup.add(p.group); travelPedestrians.push(p); }
+    if (p) { travelGroup.add(p.group); travelPedestrians.push(p); travelCrossers.push(p); }
   }
   createChatterBubbles(travelGroup, travelChatterBubbles);
   // Buildings on both sides, scrolling past as the camera drives: varied
@@ -4926,6 +4963,7 @@ function buildTravelScene() {
       const side = (Math.floor(Math.round(-z / 14) / 3) % 2 === 0) ? 1 : -1;
       const lamp = makeStreetLight(side > 0 ? -Math.PI / 2 : Math.PI / 2, 0.06);
       lamp.group.position.set(side * 9.5, 0, z); travelGroup.add(lamp.group);
+      travelPedObstacles.push({ minX: side * 9.5 - 0.45, maxX: side * 9.5 + 0.45, minZ: z - 0.45, maxZ: z + 0.45 });
     }
   }
   // Lively again after the widening: the same dressing counts were
@@ -4958,11 +4996,13 @@ function buildTravelScene() {
     if (Math.random() < 0.3) continue;
     const tree = makeStreetTree();
     tree.position.set(9.5, 0, z); travelGroup.add(tree);
+    travelPedObstacles.push({ minX: 9.5 - 0.55, maxX: 9.5 + 0.55, minZ: z - 0.55, maxZ: z + 0.55 });
   }
   for (const z of [-312, -324, -348, -660, -684]) {
     if (Math.random() < 0.2) continue;
     const tree = makeStreetTree();
     tree.position.set(-9.5, 0, z); travelGroup.add(tree);
+    travelPedObstacles.push({ minX: -9.5 - 0.55, maxX: -9.5 + 0.55, minZ: z - 0.55, maxZ: z + 0.55 });
   }
   // Lamps, second set: offset 21 m from the first set, so a lamp
   // stands every 21 m instead of every 42 m and the long road reads
@@ -4971,6 +5011,7 @@ function buildTravelScene() {
     const side = (Math.floor(Math.round(-z / 42)) % 2 === 0) ? -1 : 1;
     const lamp = makeStreetLight(side > 0 ? -Math.PI / 2 : Math.PI / 2, 0.06);
     lamp.group.position.set(side * 9.5, 0, z); travelGroup.add(lamp.group);
+    travelPedObstacles.push({ minX: side * 9.5 - 0.45, maxX: side * 9.5 + 0.45, minZ: z - 0.45, maxZ: z + 0.45 });
   }
   // Street furniture on the sidewalks: benches and bins at the tree
   // line, hydrants at the curb, so the long sidewalks read as lived
@@ -4979,12 +5020,15 @@ function buildTravelScene() {
   for (const [fz, side] of [[-60, 1], [-180, -1], [-300, 1], [-430, -1], [-540, 1], [-660, -1]]) {
     const bench = makeStreetBench();
     bench.position.set(side * 9.9, 0, fz); travelGroup.add(bench);
+    travelPedObstacles.push({ minX: side * 9.9 - 0.6, maxX: side * 9.9 + 0.6, minZ: fz - 1.2, maxZ: fz + 1.2 });
     const bin = makeStreetBin();
     bin.position.set(-side * 9.9, 0, fz); travelGroup.add(bin);
+    travelPedObstacles.push({ minX: -side * 9.9 - 0.65, maxX: -side * 9.9 + 0.65, minZ: fz - 0.65, maxZ: fz + 0.65 });
   }
   for (const [hz, side] of [[-100, 1], [-270, -1], [-510, 1], [-636, -1]]) {
     const hyd = makeStreetHydrant();
     hyd.position.set(side * 9.2, 0, hz); travelGroup.add(hyd);
+    travelPedObstacles.push({ minX: side * 9.2 - 0.45, maxX: side * 9.2 + 0.45, minZ: hz - 0.45, maxZ: hz + 0.45 });
   }
   // A second crosswalk halfway down the road, so the long drive has
   // more than one crossing.
@@ -5221,6 +5265,15 @@ function buildTravelScene() {
   driveAreaSign.name = 'driveAreaSign';
   driveAreaSign.userData.areaName = 'MANHATTAN';
   travelGroup.add(areaBoardGroup);
+  // Object collision for the street crowd: the parked-car boxes (from
+  // the driving list, inflated by a person width) plus the furniture
+  // boxes collected above. Handed to every travel pedestrian, so nobody
+  // walks through a parked car, a tree, a lamp, a bench, a bin or a
+  // hydrant; anyone who spawned inside one is moved clear.
+  for (const b of travelParkedBoxes) travelPedObstacles.push({ minX: b.x0 - 0.3, maxX: b.x1 + 0.3, minZ: b.z0 - 0.3, maxZ: b.z1 + 0.3 });
+  attachObstacles(travelPedestrians, travelPedObstacles);
+  // Resolve any spawn overlap at build time, before the first frame.
+  separateCrowd(travelPedestrians);
   // Sync the window glow to the current time of day (the scene is built
   // lazily on the first drive, so the materials start at the build-time
   // value and need one sync).
@@ -6687,7 +6740,15 @@ function updateTravelDrive(dt, t) {
       const noseZ = driveCar.position.z - 2.2;
       const nextNoseZ = noseZ - driveSpeed * dt;
       let hitBox = null;
-      for (const b of travelParkedBoxes) {
+      // Traffic cars and crossing pedestrians are solid too: the same
+      // nose test, against the parked boxes plus a live box per traffic
+      // car and per road crosser, so the player cannot drive through a
+      // car or a person. The live boxes are rebuilt each frame from
+      // the current positions, so they follow the traffic.
+      const driveHitBoxes = travelParkedBoxes.slice();
+      for (const c of travelCars) driveHitBoxes.push({ x0: c.group.position.x - 0.925, z0: c.group.position.z - 2.1, x1: c.group.position.x + 0.925, z1: c.group.position.z + 2.1 });
+      for (const p of travelCrossers) driveHitBoxes.push({ x0: p.x - 0.3, z0: p.z - 0.3, x1: p.x + 0.3, z1: p.z + 0.3 });
+      for (const b of driveHitBoxes) {
         if (b.z1 >= noseZ || b.z1 < noseZ - 30) continue;
         if (nextNoseZ >= b.z1) continue;
         if (driveCarX + 0.925 <= b.x0 || driveCarX - 0.925 >= b.x1) continue;
@@ -6742,7 +6803,26 @@ function updateTravelDrive(dt, t) {
   // crawl forward. Wrap them so the street never empties. Pedestrians
   // walk the sidewalks in both directions as the car drives past.
   for (const c of travelCars) {
-    c.group.position.z += c.speed * dt;
+    // Solid traffic: a car holds when a crossing pedestrian is in its
+    // path, and when the player's car is ahead in its lane, instead of
+    // driving through them. The hold lifts the moment the way clears.
+    let blocked = false;
+    for (const p of travelCrossers) {
+      if (Math.abs(p.x - c.group.position.x) >= 1.2) continue;
+      // Measure from the car's front edge, not its centre: a crosser
+      // stepping into the lane alongside the car's rear half is behind
+      // the centre but still inside the car's body, and the old centre
+      // measure let the car drive through them. Brake while the crosser
+      // is anywhere from the car's rear to 8 m ahead of its front.
+      const front = c.speed >= 0 ? c.group.position.z + 2.1 : c.group.position.z - 2.1;
+      const ahead = c.speed >= 0 ? p.z - front : front - p.z;
+      if (ahead > -4.2 && ahead < 8) { blocked = true; break; }
+    }
+    if (!blocked && driveCar) {
+      const gap = c.oncoming ? driveCar.position.z - c.group.position.z : c.group.position.z - driveCar.position.z;
+      if (gap > 0 && gap < 12 && Math.abs(c.group.position.x - driveCarX) < 1.8) blocked = true;
+    }
+    if (!blocked) c.group.position.z += c.speed * dt;
     if (c.group.position.z > 10) c.group.position.z = -710;
     if (c.group.position.z < -720) c.group.position.z = 0;
     // Indicators: a car about to change lanes signals first (1.5 s
@@ -6753,7 +6833,10 @@ function updateTravelDrive(dt, t) {
     // out of the road.
     if (!c.signal && travelT >= c.nextSignal) {
       const side = Math.random() < 0.5 ? 'left' : 'right';
-      const dx = (side === 'left' ? 1 : -1) * Math.cos(c.group.rotation.y) * 0.7;
+      // The drift is capped at 0.5 m, not 0.7: the lanes are 3 m
+      // apart and the cars are 1.85 m wide, so a 0.7 m drift let two
+      // cars in adjacent lanes overlap. At 0.5 m they stay clear.
+      const dx = (side === 'left' ? 1 : -1) * Math.cos(c.group.rotation.y) * 0.5;
       c.signal = side; c.phase = 'signal'; c.phaseUntil = travelT + 1.5;
       c.driftFrom = c.group.position.x; c.driftTo = c.baseX + dx;
     } else if (c.signal) {
@@ -6784,7 +6867,27 @@ function updateTravelDrive(dt, t) {
       }
     }
   }
+  // A road crosser waits for traffic instead of walking into a car's
+  // flank: the cars brake for a crosser in their path, but a crosser
+  // stepping into the lane beside a moving car would still walk
+  // through its body. Hold the crosser for this frame when a traffic
+  // car is ahead in its walking direction and within 8 m along the
+  // road: close enough that it could be alongside by the time the
+  // crosser steps into its lane. A crosser already in the path keeps
+  // walking (the car's brake holds for it), so the two never wait on
+  // each other.
+  const heldCrossers = [];
+  for (const p of travelCrossers) {
+    const dir = Math.sin(p.heading) >= 0 ? 1 : -1;
+    for (const c of travelCars) {
+      if (Math.abs(c.group.position.z - p.z) > 8) continue;
+      const dx = c.group.position.x - p.x;
+      if (Math.abs(dx) >= 1.2 && dx * dir > 0 && dx * dir < 3.5) { heldCrossers.push([p, p.speed]); p.speed = 0; break; }
+    }
+  }
   for (const p of travelPedestrians) updatePedestrian(p, dt);
+  for (const [p, s] of heldCrossers) p.speed = s;
+  separateCrowd(travelPedestrians);
   updateChatter(travelChatter, travelPedestrians, travelChatterBubbles, dt, driveCarX, driveCar ? driveCar.position.z : camera.position.z);
   updateDriveBanner();
   // Arrival is by miles, not by time: the drive ends only when the
@@ -6803,6 +6906,7 @@ function buildTrekStreet() {
   trekGroup = new THREE.Group();
   trekGroup.visible = false;
   scene.add(trekGroup);
+  trekPedObstacles = [];
   // The street cars are solid (the solid-world rule), so each car that
   // actually spawns registers a box here. Parked spawn is random, so
   // the boxes follow the real cars, and the layout always leaves a
@@ -6895,7 +6999,9 @@ function buildTrekStreet() {
     }
     if (Math.random() < 0.7) {
       const tree = makeStreetTree();
-      tree.position.set((Math.random() < 0.5 ? -1 : 1) * 10.5, 0, z + 5); trekGroup.add(tree);
+      const tx = (Math.random() < 0.5 ? -1 : 1) * 10.5;
+      tree.position.set(tx, 0, z + 5); trekGroup.add(tree);
+      trekPedObstacles.push({ minX: tx - 0.55, maxX: tx + 0.55, minZ: z + 5 - 0.55, maxZ: z + 5 + 0.55 });
     }
   }
   // Street lights along the trek: real cobra-head lamps on the
@@ -6904,6 +7010,7 @@ function buildTrekStreet() {
   for (const [lx, lz, lry] of [[9.2, 24, -Math.PI / 2], [-9.2, 8, Math.PI / 2], [9.2, -8, -Math.PI / 2], [-9.2, -24, Math.PI / 2], [9.2, -40, -Math.PI / 2]]) {
     const lamp = makeStreetLight(lry, 0.08);
     lamp.group.position.set(lx, 0, lz); trekGroup.add(lamp.group);
+    trekPedObstacles.push({ minX: lx - 0.45, maxX: lx + 0.45, minZ: lz - 0.45, maxZ: lz + 0.45 });
   }
   // Lively again after the widening: the same dressing was pushed
   // further from the road, so the walked street read as empty. Fill
@@ -6916,12 +7023,14 @@ function buildTrekStreet() {
       if (Math.random() < 0.3) continue;
       const tree = makeStreetTree();
       tree.position.set(side * 10.5, 0, z); trekGroup.add(tree);
+      trekPedObstacles.push({ minX: side * 10.5 - 0.55, maxX: side * 10.5 + 0.55, minZ: z - 0.55, maxZ: z + 0.55 });
     }
   }
   // More lamps, between the first row's lamps.
   for (const [lx, lz, lry] of [[-9.2, 16, Math.PI / 2], [9.2, 0, -Math.PI / 2], [-9.2, -16, Math.PI / 2], [9.2, -32, -Math.PI / 2]]) {
     const lamp = makeStreetLight(lry, 0.08);
     lamp.group.position.set(lx, 0, lz); trekGroup.add(lamp.group);
+    trekPedObstacles.push({ minX: lx - 0.45, maxX: lx + 0.45, minZ: lz - 0.45, maxZ: lz + 0.45 });
   }
   // A fuller parked line: a second car in the gaps of the first row.
   for (let z = 9; z >= -33; z -= 14) {
@@ -6938,14 +7047,17 @@ function buildTrekStreet() {
   for (const [bx, bz] of [[11.3, -2], [-11.3, 18]]) {
     const bench = makeStreetBench();
     bench.position.set(bx, 0, bz); trekGroup.add(bench);
+    trekPedObstacles.push({ minX: bx - 0.6, maxX: bx + 0.6, minZ: bz - 1.2, maxZ: bz + 1.2 });
   }
   for (const [bx, bz] of [[11.3, 10], [-11.3, -28]]) {
     const bin = makeStreetBin();
     bin.position.set(bx, 0, bz); trekGroup.add(bin);
+    trekPedObstacles.push({ minX: bx - 0.65, maxX: bx + 0.65, minZ: bz - 0.65, maxZ: bz + 0.65 });
   }
   for (const [hx, hz] of [[9.4, -12], [-9.4, 26]]) {
     const hyd = makeStreetHydrant();
     hyd.position.set(hx, 0, hz); trekGroup.add(hyd);
+    trekPedObstacles.push({ minX: hx - 0.45, maxX: hx + 0.45, minZ: hz - 0.45, maxZ: hz + 0.45 });
   }
   // A second crosswalk near the south end of the street.
   for (let i = 0; i < 12; i++) {
@@ -6968,8 +7080,8 @@ function buildTrekStreet() {
   // Pedestrians on the sidewalks, walking in both directions, in pairs
   // and alone, like the reference video, plus small groups standing and
   // chatting. They are the crowd the player treks through.
-  const c1 = makeCrowd({ count: 12, lane: { axis: 'z', fixed: -10.5, min: -48, max: 32 } });
-  const c2 = makeCrowd({ count: 12, lane: { axis: 'z', fixed: 10.5, min: -48, max: 32 } });
+  const c1 = makeCrowd({ count: 12, lane: { axis: 'z', fixed: -10.5, min: -48, max: 32, outward: -1 } });
+  const c2 = makeCrowd({ count: 12, lane: { axis: 'z', fixed: 10.5, min: -48, max: 32, outward: 1 } });
   for (const p of [...c1, ...c2]) { trekGroup.add(p.group); trekPedestrians.push(p); }
   // Standing groups chatting on the sidewalks. Heading PI/2 lines the
   // followers up along the sidewalk.
@@ -6983,6 +7095,13 @@ function buildTrekStreet() {
   if (marker) { marker.position.set(trekDestX, 2.2, trekDestZ); trekGroup.add(marker); }
   const bridgeMileBoard = makePostBoard('VERRAZZANO BRIDGE - 1 MILE', '', 12, 1.4, 4.5);
   bridgeMileBoard.position.set(0, 4.5, -47); trekGroup.add(bridgeMileBoard);
+  // Object collision for the trek crowd: the trees planted on the
+  // walking lane, the lamps, benches, bins and hydrants beside it.
+  // Handed to every trek pedestrian, so nobody walks through a tree
+  // trunk on the sidewalk.
+  attachObstacles(trekPedestrians, trekPedObstacles);
+  // Resolve any spawn overlap at build time, before the first frame.
+  separateCrowd(trekPedestrians);
   setTimeOfDay(currentTimeMode);
   return trekGroup;
 }
@@ -7023,6 +7142,7 @@ function endTrek() {
 function updateTrek(dt, t) {
   if (!trekActive) return;
   for (const p of trekPedestrians) updatePedestrian(p, dt);
+  separateCrowd(trekPedestrians);
   const tp = getPlayerPos();
   updateChatter(trekChatter, trekPedestrians, trekChatterBubbles, dt, tp ? tp.x : camera.position.x, tp ? tp.z : camera.position.z);
   hornTimer += dt;
@@ -8073,6 +8193,32 @@ let mission2Colliders = [];
 let mission3Colliders = [];
 let valveRoomColliders = [];
 let trekColliders = [];
+// People are solid to the player on foot: the crowd and the guards get
+// a small box each in the player's collider list, so he cannot walk
+// through a pedestrian or a guard. Only the crowd of the scene he is
+// in is listed, so the list stays short (the hub crowd is about 40
+// people, the trek crowd about 30). The boxes are rebuilt from the
+// live positions each call, so they follow the walkers.
+function crowdBoxes(list) {
+  const out = [];
+  for (const p of list) {
+    if (!p || !p.group) continue;
+    out.push({ x0: p.x - 0.3, z0: p.z - 0.3, x1: p.x + 0.3, z1: p.z + 0.3 });
+  }
+  return out;
+}
+function activePersonBoxes() {
+  if (state.mission === 2 && mission2.visible) {
+    const out = crowdBoxes(cityPedestrians);
+    for (const gp of guardPatrol) {
+      if (!gp.group) continue;
+      const gx = gp.group.position.x, gz = gp.group.position.z;
+      out.push({ x0: gx - 0.3, z0: gz - 0.3, x1: gx + 0.3, z1: gz + 0.3 });
+    }
+    return out;
+  }
+  return [];
+}
 function act2Colliders() {
   // Real Astoria is its own scene: only its own building boxes apply
   // (astoriaColliders, built from the real OSM footprints). Without
@@ -8084,7 +8230,7 @@ function act2Colliders() {
   // selected while state.mission is 2) block the street: the
   // full-width fence at z 12.35-12.7 stopped the trek 58 m short of
   // the bridge marker (round 17).
-  if (trekActive) return trekColliders;
+  if (trekActive) return trekColliders.concat(crowdBoxes(trekPedestrians));
   let list;
   if (inValveRoom) list = valveRoomColliders;
   else if (state.mission === 2) list = mission2Colliders;
@@ -8099,12 +8245,13 @@ function act2Colliders() {
   if (arrivalGroup && arrivalGroup.visible && arrivalCar && !inValveRoom) {
     const parked = parkedLotBoxes[state.mission] || [];
     const base = list.filter(b => parked.indexOf(b) < 0);
-    const boxes = base.concat([carBoxAt(arrivalCar.position.x, arrivalCar.position.z, arrivalCar.rotation.y)]);
+    const boxes = base.concat([carBoxAt(arrivalCar.position.x, arrivalCar.position.z, arrivalCar.rotation.y)], activePersonBoxes());
     if (state.mission === 1 && !stationDoorOpen) boxes.push(STATION_DOOR_BOX);
     return boxes;
   }
-  if (state.mission === 1 && !inValveRoom && !stationDoorOpen) return list.concat([STATION_DOOR_BOX]);
-  return list;
+  if (state.mission === 1 && !inValveRoom && !stationDoorOpen) return list.concat([STATION_DOOR_BOX], activePersonBoxes());
+  const people = activePersonBoxes();
+  return people.length ? list.concat(people) : list;
 }
 // Frame errors are logged once per distinct message so a live check
 // can capture them from the console instead of the game freezing on
@@ -8444,6 +8591,7 @@ function animateFrame() {
     // not take the whole frame (and with it the render) down with
     // it. The error still lands on the banner via logFrameError.
     for (const p of cityPedestrians) { try { updatePedestrian(p, dt); } catch (e) { logFrameError(e); } }
+    try { separateCrowd(cityPedestrians); } catch (e) { logFrameError(e); }
     updateChatter(cityChatter, cityPedestrians, cityChatterBubbles, dt, camera.position.x, camera.position.z);
     // A city car honks when the player steps into the road ahead of
     // it: close ahead in its direction of travel and in its lane.
