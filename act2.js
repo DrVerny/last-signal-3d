@@ -475,7 +475,8 @@ let mission1Started = false; // true once startMission1 has run
 // and drives to the water facility. The mission briefing starts only
 // after that drive.
 let stationRental = null; // { group, hit, label } built at the station, removed on take
-let rentalTaken = false; // true once he has taken the rental car
+let stationRentalBox = null; // the rental car's collider box in mission1Colliders, removed with the car
+let rentalTaken = false; // true once he has taken the rental car (a record, not a limit: a rental is paid per take, as many times as he takes it)
 let arrivedByRental = false; // the rental drive just ended; park the rental at the facility
 let travelRental = false; // the drive in progress is the rental car, not his own car
 let rentalExtraCar = null; // his own car in the second bay while the rental takes the first
@@ -538,6 +539,7 @@ let atParkedLot = false;
 // there; the colliders are the real building boxes, and the bounds are
 // the real clip. The procedural city is untouched; this sits beside it.
 let astoriaGroup = null, astoriaColliders = [], astoriaBounds = null, astoriaActive = false;
+let astoriaCarBox = null; // the Astoria car at the kerb, a collider box in astoriaColliders while the car is there
 let astoriaSpawn = null, astoriaCarSpot = null;
 // Parked-car colliders for the mission lots (solid-world rule): the
 // player's own car in its bay is solid, so he walks around it, not
@@ -549,6 +551,16 @@ let astoriaSpawn = null, astoriaCarSpot = null;
 // rental arrival parks two cars where a normal start parks one).
 const parkedLotBoxes = {}; // mission -> box objects now in that mission's collider list
 function parkedSedanRect(x, z) { return [x - 0.825, z - 2.1, x + 0.825, z + 2.1]; }
+// Axis-aligned box around a car of half length 2.1 and half width
+// 0.825, at any yaw: the box is the car's real footprint, so a car
+// parked at an angle still blocks the player on foot. parkedSedanRect
+// is the north-facing special case of this. Returns a collider object
+// ({x0, z0, x1, z1}), the shape addBoxCollider makes.
+function carBoxAt(x, z, yaw) {
+  const c = Math.abs(Math.cos(yaw || 0)), s = Math.abs(Math.sin(yaw || 0));
+  const hx = 2.1 * s + 0.825 * c, hz = 2.1 * c + 0.825 * s;
+  return { x0: x - hx, z0: z - hz, x1: x + hx, z1: z + hz };
+}
 function setParkedLotColliders(mission, rects) {
   const list = mission === 1 ? mission1Colliders : mission === 2 ? mission2Colliders : mission3Colliders;
   const old = parkedLotBoxes[mission] || [];
@@ -1310,9 +1322,14 @@ function showArrivalBeat(name, onGetOut, key) {
   // on foot with no arrival beat (the hospital arrival spawned him
   // on foot once on the live check). Fall back to stepping straight
   // into the destination instead.
+  // The step-out spot sits beside the car, clear of its box: a car he
+  // parked himself can sit up to 0.8 m off the bay centre, so the old
+  // fixed spot (0.1, 2) could land inside the car's own box.
+  const carBox = carBoxAt(car.position.x, car.position.z, car.rotation.y);
+  const outSpot = { x: carBox.x1 + 0.6, z: car.position.z, yaw: 0 };
   let seated = false;
   try {
-    seated = seatPlayerInParkedCar(car, { x: 0.1, z: 2, yaw: 0 }, () => {
+    seated = seatPlayerInParkedCar(car, outSpot, () => {
       hideArrivalBeat();
       try { resetView(); } catch (e) { /* view is best effort */ }
       if (arrivalPendingAction) { const cb = arrivalPendingAction; arrivalPendingAction = null; try { cb(); } catch (err) { /* destination action is best effort */ } }
@@ -1388,15 +1405,40 @@ function showMapButton() {
   mapButtonEl.style.display = '';
 }
 function hideMapButton() { if (mapButtonEl) mapButtonEl.style.display = 'none'; }
+// The Get in car button: after getting out, the way back in must be
+// offered whenever he is on foot near his car, and hidden when he
+// walks away. The old code only showed it on the return-from-interior
+// beat and on the map-close step-out, so after a briefing or a mission
+// arrival he stood beside the car with no way back in. The button is
+// a proximity offer (3 m from the car centre), not a scene flag.
+const GET_IN_DIST = 3;
+let nearCarForGetIn = null; // the car the button would seat him in
+function carForGetIn() {
+  if (parkedSeatActive || travelActive || lotExitActive || lotEntryActive) return null;
+  if (astoriaActive) return arrivalCar;
+  if (arrivalGroup && arrivalGroup.visible && arrivalCar) return arrivalCar;
+  const m = mission1.visible ? 1 : mission2.visible ? 2 : mission3.visible ? 3 : 0;
+  if (m && parkedCars[m]) return parkedCars[m];
+  return null;
+}
+function updateGetInButton() {
+  const car = carForGetIn();
+  if (!car) { nearCarForGetIn = null; hideGetInButton(); return; }
+  // The camera is the player's live position in the on-foot frame
+  // (playerPos is only synced at the end of the frame).
+  const d = Math.hypot(camera.position.x - car.position.x, camera.position.z - car.position.z);
+  if (d <= GET_IN_DIST) { nearCarForGetIn = car; showGetInButton(); }
+  else { nearCarForGetIn = null; hideGetInButton(); }
+}
 function getInParkedCar() {
-  if (!arrivalCar || parkedSeatActive) return;
+  const car = nearCarForGetIn || carForGetIn();
+  if (!car || parkedSeatActive) return;
   hideGetInButton();
-  // In real Astoria the car stands on a real street: step out beside
-  // it there, not at the shared lot's get-out spot.
-  const out = astoriaActive && arrivalCar
-    ? { x: arrivalCar.position.x + 2, z: arrivalCar.position.z + 2, yaw: 0 }
-    : { x: 0.1, z: 2, yaw: 0 };
-  const seated = seatPlayerInParkedCar(arrivalCar, out, () => {
+  // Step-out spot beside the car, clear of its box: the old fixed
+  // spot (0.1, 2) only fits the arrival lot's bay.
+  const ab = carBoxAt(car.position.x, car.position.z, car.rotation.y);
+  const out = { x: ab.x1 + 0.6, z: car.position.z, yaw: 0 };
+  const seated = seatPlayerInParkedCar(car, out, () => {
     // Stepped back out (the map was closed while seated): he is
     // beside the car again, so the way back in is offered again.
     if (atParkedLot) showGetInButton();
@@ -2919,12 +2961,26 @@ function buildStationRental() {
   hit.position.set(4.5, 1.1, 9.0); hit.name = 'rentalCar'; hit.userData.clickable = true; g.add(hit);
   stationGroup.add(g);
   stationRental = { group: g, hit, label };
+  // The rental is a real car on the platform: it blocks the player on
+  // foot, so he walks around it, not through it. The box is in world
+  // coordinates (the station sits 300 m south of the facility, so the
+  // local (4.5, 9) is world (4.5, 309)), and it is removed with the
+  // car, so it never outlives the rental.
+  try {
+    if (stationRentalBox) { const i = mission1Colliders.indexOf(stationRentalBox); if (i >= 0) mission1Colliders.splice(i, 1); stationRentalBox = null; }
+    const r = parkedSedanRect(4.5, 309);
+    addBoxCollider(mission1Colliders, r[0], r[1], r[2], r[3]);
+    stationRentalBox = mission1Colliders[mission1Colliders.length - 1];
+  } catch (e) { /* rental box is best effort */ }
   window._rentalCarHit = hit;
 }
 function disposeStationRental() {
   if (!stationRental) return;
   try { stationGroup.remove(stationRental.group); } catch (e) { /* ignore */ }
   try { disposeCarGroup(stationRental.group); } catch (e) { /* ignore */ }
+  try {
+    if (stationRentalBox) { const i = mission1Colliders.indexOf(stationRentalBox); if (i >= 0) mission1Colliders.splice(i, 1); stationRentalBox = null; }
+  } catch (e) { /* rental box is best effort */ }
   stationRental = null; window._rentalCarHit = null;
 }
 // Gold on-screen button, the forgiving path for players who walk up to
@@ -2946,7 +3002,11 @@ function hideTakeRentalButton() { if (takeRentalBtnEl) takeRentalBtnEl.style.dis
 // minimum. On arrival the rental parks in the lot and the mission
 // briefing starts only then.
 function startRentalDrive() {
-  if (rentalTaken || travelActive || mission1Started) return;
+  // A rental is paid per take, as many times as he takes it: there is
+  // no one-time flag. The take is still blocked while he is already
+  // driving, and once Mission 1 has started the rental has done its
+  // job (taking it again would re-run the mission start).
+  if (travelActive || mission1Started) return;
   if (getBalance() < 0.05) { toast('You need 0.05 ZAMA for the rental car.'); return; }
   if (!stationRental || !stationRental.group) { toast('The rental car would not start - try again.'); return; }
   rentalTaken = true;
@@ -5607,6 +5667,22 @@ function arriveAt(key) {
 // stands, or none at all. He spawns on foot on 30th Avenue, the walk
 // bounds are the real clip, and the lighting follows the live New
 // York clock, like the rest of Act II.
+// The Astoria car at the kerb is a real car on a real street: it
+// blocks the player on foot, so he walks around it, not through it.
+// The box follows the car's real yaw (1.02, diagonal to the street)
+// and is removed when he drives out or the scene is restored, so it
+// never outlives the car.
+function setAstoriaCarBox(on) {
+  if (on && !astoriaCarBox && astoriaCarSpot) {
+    const b = carBoxAt(astoriaCarSpot.x, astoriaCarSpot.z, astoriaCarSpot.yaw);
+    astoriaColliders.push(b);
+    astoriaCarBox = b;
+  } else if (!on && astoriaCarBox) {
+    const i = astoriaColliders.indexOf(astoriaCarBox);
+    if (i >= 0) astoriaColliders.splice(i, 1);
+    astoriaCarBox = null;
+  }
+}
 function showRealAstoria() {
   if (!astoriaGroup) {
     const built = buildAstoriaReal(scene);
@@ -5638,6 +5714,7 @@ function showRealAstoria() {
     arrivalCar = car;
     lotCarPlaceKey = 'astoria';
   }
+  try { setAstoriaCarBox(!!car); } catch (e) { /* car box is best effort */ }
   camBounds = astoriaBounds;
   arrivedByDrive = false;
   try {
@@ -5647,7 +5724,9 @@ function showRealAstoria() {
   } catch (e) { /* ignore */ }
   try { applyNewYorkClock(true); } catch (e) { /* clock is best effort */ }
   showMapButton();
-  if (arrivalCar) showGetInButton();
+  // The Get in button is a proximity offer, not an arrival flag: the
+  // per-frame check shows it when he walks up to the car (3 m) and
+  // keeps it hidden at the spawn, 9 m away.
   toast('Real Astoria, Queens - built from OpenStreetMap data. (c) OpenStreetMap contributors.');
 }
 // A mission just ended: the next mission is the destination, but the map
@@ -5691,6 +5770,7 @@ function restoreMissionScene() {
   if (trekGroup) trekGroup.visible = false;
   if (astoriaGroup) astoriaGroup.visible = false;
   astoriaActive = false;
+  try { setAstoriaCarBox(false); } catch (e) { /* car box is best effort */ }
   trekActive = false;
   hideDriveHood();
   hideActionBanner();
@@ -5982,6 +6062,10 @@ function finishLotExitDrive() {
 function cancelLotExitDrive() {
   if (!lotExitActive) return;
   endLotExitPhase();
+  // He stepped out and the drive is off: the rental flag must not
+  // stay set, or the next drive he takes would be mislabelled a
+  // rental drive (rental car, rental banner, rental drive-in).
+  travelRental = false;
   try { hideDriveControls(); } catch (e) { /* controls are best effort */ }
   try { hideActionBanner(); } catch (e) { /* banner is best effort */ }
   try { hideGetOutButton(); } catch (e) { /* button is best effort */ }
@@ -6296,6 +6380,7 @@ function startTravelDrive(toKey, onArrive) {
   if (arrivalGroup) arrivalGroup.visible = false;
   if (astoriaGroup) astoriaGroup.visible = false;
   astoriaActive = false;
+  try { setAstoriaCarBox(false); } catch (e) { /* car box is best effort */ }
   atParkedLot = false;
   hideGetInButton();
   buildTravelScene();
@@ -7994,6 +8079,18 @@ function act2Colliders() {
   else if (state.mission === 1) list = mission1Colliders;
   else if (state.mission === 3) list = mission3Colliders;
   else list = mission1Colliders;
+  // The shared arrival lot shows the car in its own bay, not the
+  // mission lot bay: the mission lot car boxes would be phantom
+  // walls here, so they are left out and the arrival car gets a box
+  // at its real position and yaw. Without it the player walked
+  // straight through his own car in the lot.
+  if (arrivalGroup && arrivalGroup.visible && arrivalCar && !inValveRoom) {
+    const parked = parkedLotBoxes[state.mission] || [];
+    const base = list.filter(b => parked.indexOf(b) < 0);
+    const boxes = base.concat([carBoxAt(arrivalCar.position.x, arrivalCar.position.z, arrivalCar.rotation.y)]);
+    if (state.mission === 1 && !stationDoorOpen) boxes.push(STATION_DOOR_BOX);
+    return boxes;
+  }
   if (state.mission === 1 && !inValveRoom && !stationDoorOpen) return list.concat([STATION_DOOR_BOX]);
   return list;
 }
@@ -8159,7 +8256,7 @@ function animateFrame() {
   }
   // The rental car by the platform: walking up to it offers the drive,
   // so a player who does not think to click still gets the button.
-  if (state.mission === 1 && mission1.visible && !mission1Started && !rentalTaken && stationRental
+  if (state.mission === 1 && mission1.visible && !mission1Started && stationRental
     && document.getElementById('dialogue').classList.contains('hidden')
     && document.getElementById('valveModal').classList.contains('hidden')) {
     if (dist2D(camera.position.x, camera.position.z, 4.5, 309.0) < 4) {
@@ -8227,6 +8324,10 @@ function animateFrame() {
   camera.position.x = resolved.x; camera.position.z = resolved.z;
   camera.position.x = Math.max(camBounds.x[0], Math.min(camBounds.x[1], camera.position.x));
   camera.position.z = Math.max(camBounds.z[0], Math.min(camBounds.z[1], camera.position.z));
+  // Get in car: the button is a proximity offer, refreshed every
+  // frame he is on foot, so it appears when he walks up to his car
+  // and goes away when he walks off.
+  try { updateGetInButton(); } catch (e) { /* button is best effort */ }
   const moving = keys['w'] || keys['a'] || keys['s'] || keys['d'];
   const strafing = (keys['a'] ? -1 : 0) + (keys['d'] ? 1 : 0);
   camera.rotation.order = 'YXZ';
