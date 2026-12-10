@@ -3241,8 +3241,24 @@ function buildTerminal(scene) {
   lamp(scene, -6, 7, 8, 0xffe0b0, 0.8, 14);
   lamp(scene, 6, 7, -8, 0xffe0b0, 0.8, 14);
   // People crossing the concourse, going to work: singles and pairs,
-  // different paces, some on a phone, some with bags.
-  const crowd = makeCrowd({ count: 12, bounds: { minX: -10, maxX: 10, minZ: -8, maxZ: 13 } });
+  // different paces, some on a phone, some with bags. The furniture
+  // they must walk around, not through: the two benches, the service
+  // desk (plus the clerk standing behind it) and the six pillars.
+  // Each box already includes a 0.4 m margin for the walker's body.
+  // The ticket machines and the platform sit outside the crowd
+  // bounds, so they need no box.
+  const terminalObstacles = [
+    { minX: -2.4, maxX: 2.4, minZ: -4.8, maxZ: -3.2 }, // north bench
+    { minX: -2.4, maxX: 2.4, minZ: 3.2, maxZ: 4.8 }, // south bench
+    { minX: 6.0, maxX: 10.0, minZ: 8.8, maxZ: 10.8 }, // service desk + clerk
+    { minX: 7.0, maxX: 9.0, minZ: -7.0, maxZ: -5.0 }, // pillar north-east
+    { minX: 7.0, maxX: 9.0, minZ: -1.0, maxZ: 1.0 }, // pillar east
+    { minX: 7.0, maxX: 9.0, minZ: 5.0, maxZ: 7.0 }, // pillar south-east
+    { minX: -9.0, maxX: -7.0, minZ: -7.0, maxZ: -5.0 }, // pillar north-west
+    { minX: -9.0, maxX: -7.0, minZ: -1.0, maxZ: 1.0 }, // pillar west
+    { minX: -9.0, maxX: -7.0, minZ: 5.0, maxZ: 7.0 }, // pillar south-west
+  ];
+  const crowd = makeCrowd({ count: 12, bounds: { minX: -10, maxX: 10, minZ: -8, maxZ: 13 }, obstacles: terminalObstacles });
   for (const p of crowd) { scene.add(p.group); terminalPedestrians.push(p); }
   // The main entrance: a real, visible, walkable exit at the south end.
   // It is a public building, so the entrance is unlocked. Walking
