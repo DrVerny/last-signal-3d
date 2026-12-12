@@ -370,14 +370,32 @@ export function attachObstacles(list, obstacles) {
 // a sitter, a member of staff) does not move; the walker gives way the
 // whole overlap. A follower does not move either: its place is its
 // leader's side, recomputed every frame. Two followers of different
-// groups part their leaders instead. Both standing means a chat
-// group standing close on purpose, so they are left alone. A lane
-// walker takes the across-lane part of the push as a sidestep (latOff,
-// the same offset the obstacle dodge uses), so the lane clamp does not
-// undo it, and the along-lane part moves them along the lane. A push
-// that would land inside an obstacle is dropped, so separation never
-// shoves anyone into a parked car or a tree.
+// groups part their leaders instead. A follower brushing a standing
+// stranger parts the follower's leader from the stranger, so the group
+// steps around instead of the follower passing through them. Both
+// standing means a chat group standing close on purpose, so they are
+// left alone. A lane walker takes the across-lane part of the push as
+// a sidestep (latOff, the same offset the obstacle dodge uses), so the
+// lane clamp does not undo it, and the along-lane part moves them
+// along the lane. A push that would land inside an obstacle is
+// dropped, so separation never shoves anyone into a parked car or a
+// tree.
+//
+// The optional player argument ({x, z}, the player's feet) makes the
+// player a fixed person the crowd must go around, never through: a
+// walker closer than 0.6 m (arm's length, a little wider than the
+// person-to-person 0.5 because the player's own body is solid) is
+// pushed out the whole overlap, with a sideways bias so a walker
+// coming head-on slides around the player's side instead of hovering
+// in front of him. A walker still 1.4 m out and heading at the player
+// gets a gentle sideways nudge (scaled by dt) so the veer starts
+// early and reads as a person stepping around, not a last-frame
+// shove. Standing people are never pushed by the player's presence:
+// he walked up to them, and his own person boxes keep him out of
+// them. Callers where the player is in a car pass no player at all.
 const SEP_DIST = 0.5;
+const PLAYER_SEP = 0.6;
+const PLAYER_VEER_DIST = 1.4;
 const SEP_LATOFF_MAX = 1.2;
 function clampLatOff(v) { return Math.max(-SEP_LATOFF_MAX, Math.min(SEP_LATOFF_MAX, v)); }
 function applyPush(p, mx, mz) {
@@ -388,7 +406,14 @@ function applyPush(p, mx, mz) {
   // part is kept when it is clear on its own, so the walker still gives
   // way along the lane instead of freezing.
   if (!p.lane) {
-    if (!p.obstacles || !pointInObstacles(p.x + mx, p.z + mz, p.obstacles)) { p.x += mx; p.z += mz; }
+    if (!p.obstacles || !pointInObstacles(p.x + mx, p.z + mz, p.obstacles)) { p.x += mx; p.z += mz; return; }
+    // Blocked diagonally: keep whichever axis step is clear, and as
+    // a last resort step back the way the push came from, so the
+    // person still ends up out of the other person's spot instead
+    // of staying overlapped because furniture boxed them in.
+    if (!pointInObstacles(p.x + mx, p.z, p.obstacles)) { p.x += mx; return; }
+    if (!pointInObstacles(p.x, p.z + mz, p.obstacles)) { p.z += mz; return; }
+    if (!pointInObstacles(p.x - mx, p.z - mz, p.obstacles)) { p.x -= mx; p.z -= mz; }
     return;
   }
   if (p.lane.axis === 'x') {
@@ -409,6 +434,11 @@ function applyPush(p, mx, mz) {
       if (sideLat === (p.latOff || 0)) continue;
       if (!pointInObstacles(p.x, p.lane.fixed + sideLat, p.obstacles)) { p.latOff = sideLat; p.z = p.lane.fixed + sideLat; return; }
     }
+    // Boxed in by furniture on every side (a walker who reached a
+    // standing chat group beside a newsstand): step back along the
+    // lane the way the push came from, so he still ends up out of
+    // the standing person's spot instead of inside them.
+    if (mx && !pointInObstacles(p.x - mx, oldZ, p.obstacles)) { p.x -= mx; }
   } else {
     const nextLat = clampLatOff((p.latOff || 0) + mx);
     const testX = p.lane.fixed + nextLat;
@@ -421,15 +451,38 @@ function applyPush(p, mx, mz) {
       if (sideLat === (p.latOff || 0)) continue;
       if (!pointInObstacles(p.lane.fixed + sideLat, p.z, p.obstacles)) { p.latOff = sideLat; p.x = p.lane.fixed + sideLat; return; }
     }
+    if (mz && !pointInObstacles(oldX, p.z - mz, p.obstacles)) { p.z -= mz; }
   }
 }
-export function separateCrowd(list) {
-  if (!list || list.length < 2) return;
-  // Two passes, the grid rebuilt each time: one pass leaves pairs
+function headingOf(p) {
+  // Unit heading for the veer test: lane walkers travel along their
+  // lane axis, free walkers along their yaw, followers with their
+  // leader.
+  const src = p.leader || p;
+  if (src.lane) return src.lane.axis === 'x' ? { x: src.dir || 1, z: 0 } : { x: 0, z: src.dir || 1 };
+  const yaw = src.yaw || 0;
+  return { x: Math.sin(yaw), z: Math.cos(yaw) };
+}
+function pushAroundFixed(person, nx, nz, overlap) {
+  // A walker meeting a standing person steps sideways as well as
+  // back, the same pass the player gets below. A purely radial push
+  // left lane walkers queued into a standing chat group, advancing
+  // and being shoved back on the same line until a third walker
+  // pushed them into the group for a frame.
+  const h = headingOf(person);
+  const cross = h.x * nz - h.z * nx;
+  const side = cross > 0.05 ? -1 : (cross < -0.05 ? 1 : -1);
+  const tx = -nz * side, tz = nx * side;
+  applyPush(person, nx * overlap + tx * overlap * 0.9, nz * overlap + tz * overlap * 0.9);
+}
+export function separateCrowd(list, player, dt) {
+  if (!list || !list.length) return;
+  if (list.length < 2 && !player) return;
+  // Three passes, the grid rebuilt each time: one pass leaves pairs
   // closer than 0.5 m in a dense cluster (a push from a third walker
   // can move someone back toward a pair already resolved), and the
-  // second pass settles them. Still O(n) with a tiny constant.
-  for (let pass = 0; pass < 2; pass++) {
+  // later passes settle them. Still O(n) with a tiny constant.
+  for (let pass = 0; pass < 3; pass++) {
   const grid = new Map();
   const n = list.length;
   for (let i = 0; i < n; i++) {
@@ -485,12 +538,63 @@ export function separateCrowd(list) {
             if (p.leader && q.leader && p.leader !== q.leader) {
               applyPush(p.leader, nx * overlap / 2, nz * overlap / 2);
               applyPush(q.leader, -nx * overlap / 2, -nz * overlap / 2);
+            } else if (p.leader && !q.leader && !q.speed) {
+              // A follower brushing a standing stranger: the follower
+              // is pinned to its leader's side and the stranger will
+              // not move, so the whole group steps away instead of
+              // the follower passing through the stranger (this dip
+              // reached 0.04 m before the fix).
+              pushAroundFixed(p.leader, nx, nz, overlap);
+            } else if (q.leader && !p.leader && !p.speed) {
+              pushAroundFixed(q.leader, -nx, -nz, overlap);
             }
             continue;
           }
-          if (pFixed) applyPush(q, -nx * overlap, -nz * overlap);
-          else if (qFixed) applyPush(p, nx * overlap, nz * overlap);
+          if (pFixed) pushAroundFixed(q, -nx, -nz, overlap);
+          else if (qFixed) pushAroundFixed(p, nx, nz, overlap);
           else { applyPush(p, nx * overlap / 2, nz * overlap / 2); applyPush(q, -nx * overlap / 2, -nz * overlap / 2); }
+        }
+      }
+    }
+  }
+  if (player) {
+    // The player is a fixed person: walkers go around him, never
+    // through him. Standing people (speed 0) and standing groups are
+    // left where they are; the player's own person boxes keep him
+    // out of them. A follower's share of the push moves its leader.
+    const pcx = Math.floor(player.x), pcz = Math.floor(player.z);
+    for (let gx = pcx - 2; gx <= pcx + 2; gx++) {
+      for (let gz = pcz - 2; gz <= pcz + 2; gz++) {
+        const arr = grid.get(gx + ',' + gz);
+        if (!arr) continue;
+        for (const i of arr) {
+          const p = list[i];
+          if (!p || !p.group || !p.speed) continue;
+          const target = p.leader || p;
+          if (!target.speed) continue;
+          const dx = p.x - player.x, dz = p.z - player.z;
+          const d = Math.sqrt(dx * dx + dz * dz);
+          if (d >= PLAYER_VEER_DIST) continue;
+          const h = headingOf(p);
+          let nx, nz;
+          if (d < 1e-6) { nx = h.z; nz = -h.x; }
+          else { nx = dx / d; nz = dz / d; }
+          // Side sign: keep to the side the walker is already passing
+          // on; exactly head-on, step to the walker's right.
+          const cross = h.x * nz - h.z * nx;
+          const side = cross > 0.05 ? -1 : (cross < -0.05 ? 1 : -1);
+          const tx = -nz * side, tz = nx * side;
+          if (d < PLAYER_SEP) {
+            const overlap = PLAYER_SEP - d;
+            applyPush(target, nx * overlap + tx * overlap * 0.9, nz * overlap + tz * overlap * 0.9);
+          } else if (dt > 0 && h.x * -nx + h.z * -nz > 0.55) {
+            // Still outside arm's length but heading at the player:
+            // drift sideways early so the pass reads as a person
+            // stepping around, not a last-frame shove.
+            const falloff = 1 - (d - PLAYER_SEP) / (PLAYER_VEER_DIST - PLAYER_SEP);
+            const nudge = 1.1 * dt * Math.max(0, falloff);
+            applyPush(target, tx * nudge, tz * nudge);
+          }
         }
       }
     }
@@ -719,7 +823,14 @@ export function updatePedestrian(p, dt) {
       // followers of one leader must not share one behind spot, or
       // they stand on top of each other there instead of at the side.
       nx = l.x - sx * fb + lx * p.latOffset; nz = l.z - sz * fb + lz * p.latOffset;
-      if (obstacleAt(nx, nz, p.obstacles)) { nx = l.x - lx * fb; nz = l.z - lz * fb; }
+      if (obstacleAt(nx, nz, p.obstacles)) {
+        // Single file directly behind the leader. The leader's
+        // other side is where the sibling follower stands, so
+        // falling back there put the two followers 0.25 m apart
+        // whenever both fallbacks fired beside the same parked car.
+        const bx = l.x - sx * fb, bz = l.z - sz * fb;
+        if (!obstacleAt(bx, bz, p.obstacles)) { nx = bx; nz = bz; }
+      }
     }
     p.x = nx; p.z = nz;
     p.heading = l.heading;
