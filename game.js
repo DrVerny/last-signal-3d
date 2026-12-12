@@ -485,7 +485,14 @@ function setLightingMode(mode) {
 }
 setLightingMode('normal');
 const floorTex = floorTexture();
-const wallTex = grimeTexture('#46545e', '#1c2226', 2, 2);
+const wallTex = grimeTexture('#c9ced3', '#9aa0a6', 2, 2);
+// Bullet train shell: smooth white, used for the main car's lower walls
+// and the coupled cars' bodies and noses, with a green E5 stripe and dark
+// cab glass. The 4 train is a bullet train now, so the old grimy subway
+// steel is gone from the shell.
+const bulletWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf2f4f6, roughness: 0.4, metalness: 0.25, envMap: ENV_MAP, envMapIntensity: 0.4 });
+const bulletGreenMat = new THREE.MeshStandardMaterial({ color: 0x1e6b41, roughness: 0.45, metalness: 0.25 });
+const bulletGlassMat = new THREE.MeshStandardMaterial({ color: 0x0e1a24, roughness: 0.08, metalness: 0.5, envMap: ENV_MAP, envMapIntensity: 0.6 });
 const seatTex = seatFabricTexture();
 const steelTex = brushedSteelTexture();
 const steelMatShared = new THREE.MeshStandardMaterial({ map: steelTex, bumpMap: NOISE_TEX_FINE, bumpScale: 0.12, roughnessMap: NOISE_TEX_FINE, metalness: 0.92, roughness: 0.28, envMap: ENV_MAP, envMapIntensity: 0.9 });
@@ -531,14 +538,14 @@ box(3.0, 0.1, 15, 0x2a2f33, 0, 0, 0, null, { map: floorTex, bumpMap: NOISE_TEX, 
 // a thin top band - with real openings for the 4 windows per side (z centres
 // -5.25, -2.75, 2.75, 5.25; window spans y 1.43-1.93) and for the centre
 // doorway (z -0.7 to 0.7, full wall height, covered by the door leaves).
-function wallSeg(sx, y0, y1, z0, z1) {
+function wallSeg(sx, y0, y1, z0, z1, mat) {
   const m = new THREE.Mesh(new THREE.BoxGeometry(0.08, y1 - y0, z1 - z0),
-    new THREE.MeshStandardMaterial({ map: wallTex, bumpMap: NOISE_TEX, bumpScale: 0.4, roughness: 0.75, metalness: 0.3, envMap: ENV_MAP, envMapIntensity: 0.25 }));
+    mat || new THREE.MeshStandardMaterial({ map: wallTex, bumpMap: NOISE_TEX, bumpScale: 0.4, roughness: 0.75, metalness: 0.3, envMap: ENV_MAP, envMapIntensity: 0.25 }));
   m.position.set(sx * 1.46, (y0 + y1) / 2, (z0 + z1) / 2);
   m.castShadow = true; m.receiveShadow = true; scene.add(m); return m;
 }
 for (const sx of [-1, 1]) {
-  for (const zr of [[-7.5, -0.7], [0.7, 7.5]]) wallSeg(sx, 0, 1.43, zr[0], zr[1]); // bottom band, split at the doorway
+  for (const zr of [[-7.5, -0.7], [0.7, 7.5]]) wallSeg(sx, 0, 1.43, zr[0], zr[1], bulletWhiteMat); // bottom band, split at the doorway: smooth white bullet-train shell
   for (const zr of [[-7.5, -6.0], [-4.5, -3.5], [-2.0, -0.7], [0.7, 2.0], [3.5, 4.5], [6.0, 7.5]]) wallSeg(sx, 1.43, 1.93, zr[0], zr[1]); // pillars between windows/door
   wallSeg(sx, 1.93, 1.95, -7.5, 7.5); // thin top band
   // Yellow tactile warning strip along each door threshold, and a steel kick plate
@@ -556,7 +563,7 @@ const roofShape = new THREE.Shape();
 roofShape.moveTo(-1.5, 1.9); roofShape.quadraticCurveTo(-1.35, 2.85, 0, 3.15); roofShape.quadraticCurveTo(1.35, 2.85, 1.5, 1.9);
 roofShape.lineTo(1.5, 1.82); roofShape.quadraticCurveTo(1.3, 2.78, 0, 3.07); roofShape.quadraticCurveTo(-1.3, 2.78, -1.5, 1.82); roofShape.lineTo(-1.5, 1.9);
 const roofGeo = new THREE.ExtrudeGeometry(roofShape, { depth: 15, bevelEnabled: false, curveSegments: 24 });
-const roofMat = new THREE.MeshStandardMaterial({ map: wallTex, roughness: 0.85, metalness: 0.2, side: THREE.DoubleSide, envMap: ENV_MAP, envMapIntensity: 0.2 });
+const roofMat = new THREE.MeshStandardMaterial({ color: 0xeef1f3, roughness: 0.35, metalness: 0.25, side: THREE.DoubleSide, envMap: ENV_MAP, envMapIntensity: 0.4 });
 const roof = new THREE.Mesh(roofGeo, roofMat);
 roof.position.set(0, 0, -7.5); roof.receiveShadow = true; scene.add(roof);
 // Ceiling panels: longitudinal strips following the arch, with seams between them.
@@ -1178,16 +1185,16 @@ const platformWall = box(0.2, 3, 4, 0x0a0b0c, 5.2, 1.5, 0, null, { color: 0x0a0b
 // intro and after stages (same speed as the tunnel lamps) so the train
 // reads as moving when the camera is outside. The tunnel floor closes the
 // underside of the tunnel so the track does not float in a void.
-const trackBed = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.15, 50), new THREE.MeshStandardMaterial({ color: 0x14161a, roughness: 1, envMapIntensity: 0 }));
+const trackBed = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.15, 56), new THREE.MeshStandardMaterial({ color: 0x14161a, roughness: 1, envMapIntensity: 0 }));
 trackBed.position.set(0, -0.95, 0); trackBed.receiveShadow = true; scene.add(trackBed);
-const tunnelFloor = new THREE.Mesh(new THREE.PlaneGeometry(12, 50), new THREE.MeshStandardMaterial({ color: 0x0a0a0a, roughness: 1, envMapIntensity: 0 }));
+const tunnelFloor = new THREE.Mesh(new THREE.PlaneGeometry(12, 56), new THREE.MeshStandardMaterial({ color: 0x0a0a0a, roughness: 1, envMapIntensity: 0 }));
 tunnelFloor.rotation.x = -Math.PI / 2; tunnelFloor.position.set(0, -1.02, 0); scene.add(tunnelFloor);
 for (const rx of [-0.75, 0.75]) {
-  const rail = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.12, 50), new THREE.MeshStandardMaterial({ color: 0x9aa2a8, metalness: 0.9, roughness: 0.25, envMapIntensity: 0.4 }));
+  const rail = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.12, 56), new THREE.MeshStandardMaterial({ color: 0x9aa2a8, metalness: 0.9, roughness: 0.25, envMapIntensity: 0.4 }));
   rail.position.set(rx, -0.82, 0); scene.add(rail);
 }
 const trackSleepers = [];
-for (let z = -24.5; z <= 24.5; z += 0.7) {
+for (let z = -27.5; z <= 27.5; z += 0.7) {
   const sl = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.1, 0.35), new THREE.MeshStandardMaterial({ color: 0x1a1a1a, roughness: 1, envMapIntensity: 0 }));
   sl.position.set(0, -0.88, z); scene.add(sl); trackSleepers.push(sl);
 }
@@ -1202,32 +1209,64 @@ function buildBogie(zc, parent) {
   }
 }
 buildBogie(-5, scene); buildBogie(5, scene);
-// Green livery band on the outside of the car (below the windows), so the
-// car reads as a 4 train from the outside, not a plain steel box.
+// Green E5 livery stripe on the outside of the car (below the windows), so
+// the car reads as a bullet train from the outside, not a plain steel box.
+// The stripe sits proud of the wall face (x 1.51-1.53) so it never clips
+// the sliding door leaves (outer face 1.49) when they slide open.
 for (const sx of [-1, 1]) {
-  const band = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.35, 15), new THREE.MeshStandardMaterial({ color: 0x2a5a3a, roughness: 0.6, metalness: 0.2 }));
-  band.position.set(sx * 1.505, 1.15, 0); scene.add(band);
+  const band = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.5, 15), bulletGreenMat);
+  band.position.set(sx * 1.52, 1.05, 0); scene.add(band);
 }
 // Two coupled cars (front and rear), exterior only - the player never goes
-// inside them. Same 3.0 m width and arched roof profile as the main car,
-// green livery, lit window band, headlights on the front car and red
-// tail lights on the rear, so the train reads as a full train from outside.
+// inside them. Bullet train (Shinkansen) look: smooth white body, a
+// continuous dark window band, a green E5 stripe, a long tapered nose on
+// the front car (3.5 m, the longest that fits inside the 50 m tunnel) with
+// a dark cab windshield sleeve on its upper slope and headlights near the
+// tip, and a shorter tapered tail on the rear car with a red tail band.
+// The nose cone base (radius 1.5) matches the 3.0 m car width.
+function buildBulletNose(g, dir, len, axisY) {
+  // dir -1: nose points forward (-z, front car). dir +1: tail points back (+z, rear car).
+  const nose = new THREE.Mesh(new THREE.ConeGeometry(1.5, len, 32), bulletWhiteMat);
+  nose.rotation.x = dir < 0 ? -Math.PI / 2 : Math.PI / 2;
+  nose.position.set(0, axisY, dir * (7.25 + len / 2));
+  nose.castShadow = true; g.add(nose);
+  return nose;
+}
+function buildBulletWindshield(g, len, axisY, zc) {
+  // A dark glass frustum sleeve hugging the nose cone on its upper slope:
+  // same taper as the cone, 0.03 proud of its surface, top arc only, so
+  // it reads as the cab windshield instead of a floating plane. The zone
+  // is 0.65-1.85 m from the cone base, centre zc.
+  const rBack = 1.5 * (1 - 0.65 / len) + 0.03, rFront = 1.5 * (1 - 1.85 / len) + 0.03;
+  const sleeve = new THREE.Mesh(new THREE.CylinderGeometry(rFront, rBack, 1.2, 24, 1, true, -0.95, 1.9), bulletGlassMat);
+  sleeve.rotation.x = -Math.PI / 2;
+  sleeve.position.set(0, axisY, zc);
+  g.add(sleeve);
+  return sleeve;
+}
 function buildExteriorCar(zc, isFront) {
   const g = new THREE.Group();
-  const body = new THREE.Mesh(new THREE.BoxGeometry(3.0, 2.0, 14.5), new THREE.MeshStandardMaterial({ color: 0x2a5a3a, roughness: 0.55, metalness: 0.3 }));
+  const body = new THREE.Mesh(new THREE.BoxGeometry(3.0, 2.0, 14.5), bulletWhiteMat);
   body.position.set(0, 1.0, 0); body.castShadow = true; g.add(body);
   const roofGeo2 = new THREE.ExtrudeGeometry(roofShape, { depth: 14.5, bevelEnabled: false, curveSegments: 24 });
   const roof2 = new THREE.Mesh(roofGeo2, roofMat);
   roof2.position.set(0, 0, -7.25); g.add(roof2);
   const winBand = new THREE.Mesh(new THREE.BoxGeometry(3.04, 0.65, 14.2), new THREE.MeshStandardMaterial({ color: 0x1a2a1a, emissive: 0xffd166, emissiveIntensity: 0.35, roughness: 0.2, metalness: 0.3 }));
   winBand.position.set(0, 1.65, 0); g.add(winBand);
-  const stripe = new THREE.Mesh(new THREE.BoxGeometry(3.04, 0.3, 14.5), new THREE.MeshStandardMaterial({ color: 0x1a3a2a, roughness: 0.6 }));
-  stripe.position.set(0, 1.15, 0); g.add(stripe);
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(3.04, 0.5, 14.5), bulletGreenMat);
+  stripe.position.set(0, 1.0, 0); g.add(stripe);
   buildBogie(-5, g); buildBogie(5, g);
-  const endZ = isFront ? -7.3 : 7.3;
-  for (const lx of [-0.9, 0.9]) {
-    const lamp = new THREE.Mesh(new THREE.CircleGeometry(0.14, 12), new THREE.MeshStandardMaterial({ color: isFront ? 0xfff2c0 : 0xff2020, emissive: isFront ? 0xffe9a0 : 0xff2020, emissiveIntensity: 1.6 }));
-    lamp.position.set(lx, 0.9, endZ); lamp.rotation.y = isFront ? Math.PI : 0; g.add(lamp);
+  if (isFront) {
+    buildBulletNose(g, -1, 3.5, 1.65);
+    buildBulletWindshield(g, 3.5, 1.65, -8.5);
+    for (const lx of [-0.45, 0.45]) {
+      const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.12, 12, 8), new THREE.MeshStandardMaterial({ color: 0xfff2c0, emissive: 0xffe9a0, emissiveIntensity: 1.6 }));
+      lamp.position.set(lx, 1.35, -9.4); g.add(lamp);
+    }
+  } else {
+    buildBulletNose(g, 1, 2.5, 1.65);
+    const tailBand = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.18, 16), new THREE.MeshStandardMaterial({ color: 0xff2020, emissive: 0xff2020, emissiveIntensity: 1.6 }));
+    tailBand.rotation.x = Math.PI / 2; tailBand.position.set(0, 1.65, 9.35); g.add(tailBand);
   }
   g.position.set(0, 0, zc); scene.add(g); return g;
 }
