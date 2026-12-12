@@ -28,8 +28,10 @@ from the files at load time by crowd.js.
 
 ## The four main characters
 
-- player.glb: man, 28, African, short hair, navy shirt, dark trousers,
-  white sneakers. The player: navy is the spec, baked in.
+- player.glb: man, 28, Asian, short hair, navy shirt, dark trousers,
+  white sneakers. The player: navy is the spec, baked in. Rebuilt
+  2026-12-11 as an Asian man per the user's decision (was African);
+  outfit, age and height unchanged.
 - jade.glb: woman, 26, Saxon, brown ponytail, slate tee, dark jeans,
   white sneakers. Her slate look, kept from the old model.
 - caleb.glb: man, 30, Saxon, short hair, orange tee, green jeans, white
@@ -46,8 +48,8 @@ while lying); the train cast patrols the car on the Walk clip.
 
 ## Size (after slimming)
 
-- player 3.46 MB (high detail); jade 2.49 MB, caleb 2.32 MB,
-  nurse 2.37 MB (medium detail). Total about 10.6 MB for the four.
+- player 1.49 MB (high detail, -si 0.2, 256 px textures); jade 2.49 MB, caleb 2.32 MB,
+  nurse 2.37 MB (medium detail). Total about 8.7 MB for the four.
   Raw exports were 7.8 to 14.1 MB each.
 
 ## How they were made (so a re-export stays correct)
@@ -58,12 +60,14 @@ while lying); the train cast patrols the car on the Walk clip.
    --detail low (crowd) / medium (Jade, Caleb, Nurse) / high (player)
 2. Simplify the mesh first, on the original file:
    npx gltfpack -i raw.glb -o gp.glb -si 0.2 -noq (crowd)
-   -si 0.4 -noq (Jade, Caleb, Nurse) / -si 0.5 -noq (player)
+   -si 0.4 -noq (Jade, Caleb, Nurse) / -si 0.5 -noq (player, first
+   export). The player re-export of 2026-12-11 used -si 0.2 -noq.
 3. Strip morph targets, the weights animation channels that drive them,
    and normal maps (gltf-transform script, with prune() so the orphaned
    morph accessors are dropped), then shrink textures:
    npx @gltf-transform/cli resize final.glb slim.glb --width 256 --height 256 (crowd)
-   --width 512 --height 512 (main characters)
+   --width 512 --height 512 (main characters; the 2026-12-11 player
+   re-export used 256)
 
 Order matters: stripping the morphs first makes gltfpack reject the
 file, because the clips carry a weights channel. Do not use gltfpack
