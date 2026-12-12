@@ -128,7 +128,9 @@ export function runQTE(opts) {
 // the bar fills. Releasing pauses the fill and it drains slowly. If the
 // window runs out, it resolves as a miss and the scene carries on - the
 // player can simply try again by triggering the moment a second time.
-// onDone(success) always runs.
+// onDone(success) always runs. onProgress(progress, held), when given,
+// runs every tick so the scene can show the work the hold is doing (the
+// catwalk climb moves plank by plank with the bar, and rests with it).
 export function runHoldQTE(opts) {
   const o = opts || {};
   if (active) return false;
@@ -185,9 +187,10 @@ export function runHoldQTE(opts) {
     if (held) progress += dt / holdMs;
     else progress -= dt / (holdMs * 2); // drains half as fast as it fills
     if (progress < 0) progress = 0;
-    if (progress >= 1) { setBar(); finish(true); return; }
+    if (progress >= 1) { progress = 1; setBar(); try { if (o.onProgress) o.onProgress(progress, held); } catch (e) { /* scene hook is best effort */ } finish(true); return; }
     if (now >= deadline) { finish(false); return; }
     setBar();
+    try { if (o.onProgress) o.onProgress(progress, held); } catch (e) { /* scene hook is best effort */ }
     rafId = requestAnimationFrame(tick);
   };
   rafId = requestAnimationFrame(tick);
@@ -195,3 +198,13 @@ export function runHoldQTE(opts) {
 }
 
 export function isQTEActive() { return !!active; }
+
+// Dismiss the open prompt silently: no hit, no miss, no onDone - the
+// caller is abandoning the moment (e.g. Reset view pressed mid-climb),
+// not resolving it. finish() would call onDone, and the climb callback
+// teleports even on a miss, so a dismiss must never go through finish.
+export function dismissQTE() {
+  if (!active) return false;
+  cleanup(active);
+  return true;
+}
