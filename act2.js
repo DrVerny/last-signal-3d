@@ -2467,11 +2467,13 @@ function buildRondoutStation() {
     const tie = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.08, 2.4), stdMat({ color: 0x3a2f24, roughness: 1 }));
     tie.position.set(x, 0.12, 15.3); stationGroup.add(tie);
   }
-  // The train: two commuter cars with lit windows, sliding doors on the
-  // platform side, bogies and wheels underneath. The first car's centre
-  // door stands open, warm light inside: the door he just stepped out of.
-  const bodyMat = stdMat({ color: 0xb8bcc0, roughness: 0.45, metalness: 0.5 });
-  const stripeMat = stdMat({ color: 0x2a4a6a, roughness: 0.5, metalness: 0.4 });
+  // The train as a bullet train: smooth white bodies, a green stripe, a
+  // continuous dark window band with the lit windows on it, a tapered
+  // nose at the east (cab) end with a windshield sleeve and headlights,
+  // and a shorter tapered tail at the west end with a red tail band.
+  // Bogies, wheels, sliding doors and the open centre door are unchanged.
+  const bodyMat = stdMat({ color: 0xf2f4f6, roughness: 0.35, metalness: 0.3 });
+  const stripeMat = stdMat({ color: 0x1e6b41, roughness: 0.45, metalness: 0.25 });
   const glassMat = new THREE.MeshStandardMaterial({ color: 0x201808, emissive: 0xffd166, emissiveIntensity: 0.9, roughness: 0.2, metalness: 0.3 });
   const darkGlassMat = new THREE.MeshStandardMaterial({ color: 0x0e1a24, roughness: 0.1, metalness: 0.4 });
   const train = new THREE.Group();
@@ -2481,10 +2483,12 @@ function buildRondoutStation() {
     body.position.y = 2.1; body.castShadow = true; car.add(body);
     const stripe = new THREE.Mesh(new THREE.BoxGeometry(7.42, 0.5, 2.62), stripeMat);
     stripe.position.y = 1.35; car.add(stripe);
-    const roof = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.15, 2.4), stdMat({ color: 0x6a6e72, roughness: 0.7 }));
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.15, 2.4), stdMat({ color: 0xeef1f3, roughness: 0.6 }));
     roof.position.y = 3.55; car.add(roof);
+    const winBand = new THREE.Mesh(new THREE.BoxGeometry(7.44, 0.9, 2.62), darkGlassMat);
+    winBand.position.y = 2.4; car.add(winBand);
     for (const wx of [-2.6, -1.7, 1.7, 2.6]) {
-      for (const wz of [1.31, -1.31]) {
+      for (const wz of [1.32, -1.32]) {
         const win = new THREE.Mesh(new THREE.PlaneGeometry(0.9, 0.8), glassMat);
         win.position.set(wx, 2.4, wz);
         if (wz < 0) win.rotation.y = Math.PI;
@@ -2518,18 +2522,25 @@ function buildRondoutStation() {
     car.position.set(carX, 0, 15.3);
     train.add(car);
   }
-  // Cab end: windshield and headlights on the east end, red tail lights
-  // on the west end.
-  const shield = new THREE.Mesh(new THREE.PlaneGeometry(2.0, 0.9), darkGlassMat);
-  shield.position.set(7.62, 2.6, 15.3); shield.rotation.y = Math.PI / 2; train.add(shield);
-  for (const hz of [14.6, 16.0]) {
-    const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.09, 8, 6), new THREE.MeshBasicMaterial({ color: 0xfff2c0 }));
-    lamp.position.set(7.62, 1.2, hz); train.add(lamp);
+  // Nose: tapered cone pointing east (+x), 3.0 m long, base radius 1.3
+  // matching the 2.6 m body depth, with a dark windshield sleeve on its
+  // upper slope and headlights near the tip. The flat cab windshield and
+  // the end-face lamps are gone: they sat inside the nose base.
+  const nose = new THREE.Mesh(new THREE.ConeGeometry(1.3, 3.0, 24), bodyMat);
+  nose.rotation.z = -Math.PI / 2; nose.position.set(9.1, 2.1, 15.3); nose.castShadow = true; train.add(nose);
+  const noseShield = new THREE.Mesh(new THREE.CylinderGeometry(0.59, 1.11, 1.2, 24, 1, true, -Math.PI / 2 - 0.95, 1.9), darkGlassMat);
+  noseShield.rotation.z = -Math.PI / 2; noseShield.position.set(8.7, 2.1, 15.3); train.add(noseShield);
+  for (const hz of [14.85, 15.75]) {
+    const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 6), new THREE.MeshBasicMaterial({ color: 0xfff2c0 }));
+    lamp.position.set(9.3, 1.9, hz); train.add(lamp);
   }
-  for (const hz of [14.6, 16.0]) {
-    const tail = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 6), new THREE.MeshBasicMaterial({ color: 0xff2222 }));
-    tail.position.set(-7.62, 1.2, hz); train.add(tail);
-  }
+  // Tail: shorter tapered cone pointing west (-x), 2.0 m long, with a red
+  // tail band near its tip. The old end-face tail lamps are gone: they
+  // sat inside the tail cone base.
+  const tail = new THREE.Mesh(new THREE.ConeGeometry(1.3, 2.0, 24), bodyMat);
+  tail.rotation.z = Math.PI / 2; tail.position.set(-8.6, 2.1, 15.3); tail.castShadow = true; train.add(tail);
+  const tailBand = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.18, 16), new THREE.MeshStandardMaterial({ color: 0xff2222, emissive: 0xff2222, emissiveIntensity: 1.4 }));
+  tailBand.rotation.z = Math.PI / 2; tailBand.position.set(-9.3, 2.1, 15.3); train.add(tailBand);
   stationGroup.add(train);
 }
 
@@ -5142,10 +5153,23 @@ function buildTravelScene() {
   barracks.position.set(-16, 2.5, -320); barracks.castShadow = true; manhattanGroup.add(barracks);
   const barracksRoof = new THREE.Mesh(new THREE.BoxGeometry(14.4, 0.3, 6.4), stdMat({ color: 0x3a3a30, roughness: 0.9 }));
   barracksRoof.position.set(-16, 5.15, -320); manhattanGroup.add(barracksRoof);
-  // A row of windows on the front (road side) of the barracks.
+  // Base plinth and cornice, the rebuilt facade standard: the plinth
+  // grounds the block, the cornice caps it under the roof.
+  const barracksPlinth = new THREE.Mesh(new THREE.BoxGeometry(14.2, 1.0, 6.2), facadeBaseMat);
+  barracksPlinth.position.set(-16, 0.5, -320); manhattanGroup.add(barracksPlinth);
+  const barracksCornice = new THREE.Mesh(new THREE.BoxGeometry(14.3, 0.3, 6.3), facadeCorniceMat);
+  barracksCornice.position.set(-16, 5.0, -320); manhattanGroup.add(barracksCornice);
+  // A row of framed windows on the front (road side) of the barracks:
+  // pale trim proud of the wall, dark glass recessed behind it, a sill
+  // under each, keeping the warm lit glow. The flat planes are gone.
   for (let i = 0; i < 6; i++) {
+    const wx = -21.5 + i * 2.2;
+    const trim = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.3, 0.16), facadeTrimMat);
+    trim.position.set(wx, 2.8, -316.92); trim.castShadow = true; manhattanGroup.add(trim);
     const win = new THREE.Mesh(new THREE.PlaneGeometry(0.9, 1.1), new THREE.MeshStandardMaterial({ color: 0x2a3a4a, roughness: 0.3, metalness: 0.3, emissive: 0xffd166, emissiveIntensity: 0.15 }));
-    win.position.set(-21.5 + i * 2.2, 2.8, -316.9); manhattanGroup.add(win);
+    win.position.set(wx, 2.8, -316.86); manhattanGroup.add(win);
+    const sill = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.08, 0.18), facadeTrimMat);
+    sill.position.set(wx, 2.2, -316.9); manhattanGroup.add(sill);
   }
   // NAVY BARRACKS as a real board on the barracks' south wall, above
   // the windows and under the roof, not floating text.
