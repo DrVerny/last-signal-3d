@@ -851,14 +851,17 @@ function seatPlayerInParkedCar(car, getOutPos, onGetOut, opts) {
   setAvatarPose('sit');
   driver.visible = true;
   // Driver's seat, left side, sitting in the cabin at the same 0.62
-  // scale as the drive. The seat base is y 0.44, not 0.02: at 0.02 the
+  // scale as the drive. The seat base is y 0.35, not 0.02: at 0.02 the
   // rigged driver's head sat at 0.66 m, buried below the cabin floor
   // (0.83) inside the solid lower body, invisible from outside, and
   // his feet dangled at y 0.04, below the body bottom (0.30), poking
-  // out from under the car. At 0.44 his head is at 1.08 m, the in-car
-  // camera height (headPos), in the cabin and seen only through the
-  // glass, and his feet sit at 0.46 m, inside the body.
-  driver.position.set(-0.38, 0.44, 0.35);
+  // out from under the car. The 0.44 seat was measured on the old
+  // Quaternius rig (head 1.08 m); on the Ara rig it left the head at
+  // 1.38 m with the crown at 1.48 m, through the sedan roof at 1.39 m.
+  // At 0.35, with the forward-lean sit pose, his head is at 1.22 m
+  // and the crown at 1.32 m, under the roof, seen only through the
+  // glass, and his feet sit at 0.59/0.88 m, inside the body.
+  driver.position.set(-0.38, 0.35, 0.35);
   driver.rotation.set(0, 0, 0);
   driver.scale.set(0.62, 0.62, 0.62);
   car.add(driver);
@@ -6063,8 +6066,8 @@ function updateLotExitDrive(dt, t) {
     const q = new THREE.Quaternion();
     lotExitCar.getWorldQuaternion(q);
     const wf = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
-    if (lotExitView === 'incar' && lotExitCar.userData.headPos) {
-      const head = lotExitCar.localToWorld(lotExitCar.userData.headPos.clone());
+    if (lotExitView === 'incar' && (lotExitCar.userData.eyePos || lotExitCar.userData.headPos)) {
+      const head = lotExitCar.localToWorld((lotExitCar.userData.eyePos || lotExitCar.userData.headPos).clone());
       camera.position.set(head.x, head.y, head.z);
       camera.lookAt(head.x + wf.x * 20, 1.0, head.z + wf.z * 20);
     } else {
@@ -6240,15 +6243,16 @@ function beginLotEntryDrive(toKey, onArrive, opts) {
   // Seat the driver in the car by hand, not through the parked seat:
   // there is no Get out button during the drive-in, so he cannot step
   // out mid-entry and strand the arrival. Escape or Skip parks at once.
-  // The seat base is y 0.44, the same raised seat as the parked seat:
-  // at 0.02 his head sat buried below the cabin floor and his feet
-  // dangled below the body.
+  // The seat base is y 0.35, the same seat as the parked seat: at 0.02
+  // his head sat buried below the cabin floor and his feet dangled
+  // below the body, and at 0.44 the Ara rig's head poked through the
+  // sedan roof (see the parked seat note).
   try {
     const driver = getAvatar();
     try { if (driver.parent) driver.parent.remove(driver); } catch (e) { /* ignore */ }
     setAvatarPose('sit');
     driver.visible = true;
-    driver.position.set(-0.38, 0.44, 0.35);
+    driver.position.set(-0.38, 0.35, 0.35);
     driver.rotation.set(0, 0, 0);
     driver.scale.set(0.62, 0.62, 0.62);
     car.add(driver);
@@ -6318,8 +6322,8 @@ function updateLotEntryDrive(dt, t) {
     const q = new THREE.Quaternion();
     lotEntryCar.getWorldQuaternion(q);
     const wf = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
-    if (lotEntryView === 'incar' && lotEntryCar.userData.headPos) {
-      const head = lotEntryCar.localToWorld(lotEntryCar.userData.headPos.clone());
+    if (lotEntryView === 'incar' && (lotEntryCar.userData.eyePos || lotEntryCar.userData.headPos)) {
+      const head = lotEntryCar.localToWorld((lotEntryCar.userData.eyePos || lotEntryCar.userData.headPos).clone());
       camera.position.set(head.x, head.y, head.z);
       camera.lookAt(head.x + wf.x * 20, 1.0, head.z + wf.z * 20);
     } else {
@@ -6558,15 +6562,19 @@ function startTravelDrive(toKey, onArrive) {
     // Driver's seat, left side, sitting in the cabin. The driver is
     // scaled to 0.62, not 0.72: at 0.72 his head sat at about 1.28 m,
     // right at the cabin roof, so from the chase camera he read as
-    // sitting ON TOP of the car. The seat base is y 0.44, not 0.02:
+    // sitting ON TOP of the car. The seat base is y 0.35, not 0.02:
     // at 0.02 the rigged driver's head sat at 0.66 m, buried below
     // the cabin floor (0.83) inside the solid lower body, and his
     // feet dangled at y 0.04, below the body bottom (0.30), poking
-    // out from under the car. At 0.44 his head is at 1.08 m, the
-    // same height as the in-car camera (headPos), in the cabin and
-    // seen only through the glass, and his feet sit at 0.46 m,
-    // inside the body. He faces the car's forward (+z local).
-    driver.position.set(-0.38, 0.44, 0.35);
+    // out from under the car. The 0.44 seat was measured on the old
+    // Quaternius rig (head 1.08 m); on the Ara rig it left the head
+    // at 1.38 m with the crown at 1.48 m, through the roof at 1.39 m.
+    // At 0.35, with the forward-lean sit pose, his head is at 1.22 m
+    // and the crown at 1.32 m, under the roof, seen only through the
+    // glass, and his feet sit at 0.59/0.88 m, inside the body. The
+    // in-car camera sits at the eye point (eyePos). He faces the
+    // car's forward (+z local).
+    driver.position.set(-0.38, 0.35, 0.35);
     driver.rotation.set(0, 0, 0);
     driver.scale.set(0.62, 0.62, 0.62);
     driveCar.add(driver);
@@ -6776,10 +6784,10 @@ function updateTravelDrive(dt, t) {
     driveCar.position.x = driveCarX;
     // Nose tips toward the steering direction, so the steer reads.
     driveCar.rotation.y = Math.PI - steer * 0.12;
-    if (driveView === 'incar' && driveCar.userData.headPos) {
+    if (driveView === 'incar' && (driveCar.userData.eyePos || driveCar.userData.headPos)) {
       // In-car view: from the driver's seat, over the steering wheel,
       // looking down the road through the windscreen.
-      const head = driveCar.localToWorld(driveCar.userData.headPos.clone());
+      const head = driveCar.localToWorld((driveCar.userData.eyePos || driveCar.userData.headPos).clone());
       camera.position.set(head.x, head.y + Math.sin(t * 6) * 0.01, head.z);
       camera.lookAt(head.x, 1.0, head.z - 20);
     } else {
