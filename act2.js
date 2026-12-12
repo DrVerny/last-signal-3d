@@ -5,7 +5,7 @@ import { speakLine, stopSpeaking, initVoiceUI } from './speak.js';
 import { registerHumans, updateSpeakingGestures } from './gestures.js';
 import { registerLipSyncHumans } from './lipsync.js';
 import { initSoundUI, setAmbient, setAmbientLevel, setTension, soundTick, sfxRepair, sfxTick, sfxPowerRestored, sfxBoom, sfxThud, sfxWhoosh, sfxHorn } from './sound.js';
-import { runQTE, runHoldQTE } from './qte.js';
+import { runQTE, runHoldQTE, dismissQTE } from './qte.js';
 import { initZamaUI } from './zama.js';
 import { showActionBanner, hideActionBanner, showTrekGuide, hideTrekGuide, updateTrekGuide, flashScreen, dist2D, makeActionMarker, showBriefing, makePedestrian, updatePedestrian, makeCrowd, makePedestrianGroup, attachObstacles, separateCrowd } from './action.js';
 import { makeRiggedPerson, updateRiggedPerson, getCrowdModels, onCrowdReady, applyLook, atlasImageReady } from './crowd.js';
@@ -1506,6 +1506,12 @@ function resetView() {
   // and a phantom pinch pointer freezes every drag. Clear both.
   for (const k in keys) keys[k] = false;
   dragging = false; dragMoved = 0;
+  // Reset during the catwalk climb abandons the climb: dismiss the
+  // hold prompt silently (its callback would advance the climb from
+  // the reset spot) and put his feet back on the deck.
+  try {
+    if (catwalkClimb) { dismissQTE(); catwalkClimb = null; climbHolding = false; catwalkGroundY = 0; }
+  } catch (e) { /* climb state is declared below; a reset before it exists has nothing to clear */ }
   try { clearPinchPointers(); } catch (e) { /* ignore */ }
   if (inValveRoom) {
     camera.position.set(VALVE_ROOM_BOUNDS.pos[0], VALVE_ROOM_BOUNDS.pos[1], VALVE_ROOM_BOUNDS.pos[2]);
@@ -1713,10 +1719,11 @@ function guardModelFor(person) {
   } catch (e) { /* best effort */ }
   return null;
 }
-// The two guards' looks: real skin tones from the crowd range (deep
-// brown and normal brown, never the fairest beige that blows out to
-// white under the yard floodlights), dark navy security uniform.
-// Fixed per post so the line always reads as two real, different men.
+// The two guards' looks for the static scan fallback: real skin
+// tones from the crowd range (deep brown and normal brown, never the
+// fairest beige that blows out to white under the yard floodlights),
+// dark navy security uniform. The walking guards wear the realistic
+// Ara security uniform instead (see buildRiggedGuardEntry).
 const GUARD_LOOKS = {
   guard1: { skin: 0x5a3a22, hair: 0x141414, shirt: 0x22345c, pants: 0x161c28 },
   guard2: { skin: 0x8a5a3a, hair: 0x3a2418, shirt: 0x22345c, pants: 0x161c28 }
@@ -1860,19 +1867,28 @@ function dressGuardKit(group, frontSign, person) {
       mesh.frustumCulled = false; mesh.castShadow = true;
       kit.add(mesh); return mesh;
     };
-    const crown = new THREE.Mesh(new THREE.CylinderGeometry(headR * 0.94, headR, 0.14, 14), navy);
-    crown.position.set(cx, all.max.y + 0.06, cz); add(crown, 'cap');
-    const brim = new THREE.Mesh(new THREE.BoxGeometry(headW * 0.85, 0.02, 0.17), new THREE.MeshStandardMaterial({ color: 0x0d0d0d, roughness: 0.4 }));
-    brim.position.set(cx, all.max.y + 0.0, cz + front * (headD / 2 + 0.06)); add(brim, 'cap');
+    // The realistic Ara security figure already wears his cap, badge
+    // and belt, baked into the model; only the SECURITY chest patch
+    // is added, because the model carries no lettering. The static
+    // scan fallback gets the whole kit as before.
+    const bakedUniform = !!(person && person.kind === 'security');
+    if (!bakedUniform) {
+      const crown = new THREE.Mesh(new THREE.CylinderGeometry(headR * 0.94, headR, 0.14, 14), navy);
+      crown.position.set(cx, all.max.y + 0.06, cz); add(crown, 'cap');
+      const brim = new THREE.Mesh(new THREE.BoxGeometry(headW * 0.85, 0.02, 0.17), new THREE.MeshStandardMaterial({ color: 0x0d0d0d, roughness: 0.4 }));
+      brim.position.set(cx, all.max.y + 0.0, cz + front * (headD / 2 + 0.06)); add(brim, 'cap');
+    }
     const patch = new THREE.Mesh(new THREE.PlaneGeometry(0.36, 0.12), new THREE.MeshBasicMaterial({ map: signTexture('SECURITY', '#16233c', '#ffd166', ''), transparent: false }));
     patch.position.set(cx + 0.03, chestY, cz + front * (chestFront + 0.02));
     if (front < 0) patch.rotation.y = Math.PI;
     add(patch, 'patch');
-    const badge = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.012, 12), new THREE.MeshStandardMaterial({ color: 0xd4af37, metalness: 0.9, roughness: 0.25 }));
-    badge.rotation.x = Math.PI / 2;
-    badge.position.set(cx - 0.14, chestY + 0.08, cz + front * (chestFront + 0.025)); add(badge, 'badge');
-    const belt = new THREE.Mesh(new THREE.BoxGeometry(hipsW + 0.05, 0.07, hipsD + 0.05), new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.7 }));
-    belt.position.set(cx, hipsY, cz); add(belt, 'belt');
+    if (!bakedUniform) {
+      const badge = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.012, 12), new THREE.MeshStandardMaterial({ color: 0xd4af37, metalness: 0.9, roughness: 0.25 }));
+      badge.rotation.x = Math.PI / 2;
+      badge.position.set(cx - 0.14, chestY + 0.08, cz + front * (chestFront + 0.025)); add(badge, 'badge');
+      const belt = new THREE.Mesh(new THREE.BoxGeometry(hipsW + 0.05, 0.07, hipsD + 0.05), new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.7 }));
+      belt.position.set(cx, hipsY, cz); add(belt, 'belt');
+    }
   } catch (e) { /* the kit is dressing; never break a guard build */ }
 }
 // Build one substation guard as a rigged crowd person in a dark navy
@@ -1890,10 +1906,12 @@ function buildRiggedGuardEntry(gname, gx, gz) {
   let person = null, model = null, look = null;
   for (let attempt = 0; attempt < 6; attempt++) {
     look = Object.assign({}, GUARD_LOOKS[gname] || GUARD_LOOKS.guard1);
-    // Guards stay on the Quaternius rigs: their navy uniform comes
-    // from the recoloured palette, which the realistic Ara rigs do
-    // not take (see crowd.js pickModel).
-    const p = makeRiggedPerson({ x: gx, z: gz, heading: Math.PI, look, sex: 'm', kind: 'quat' });
+    // Guards wear the realistic Ara security uniform, generated
+    // already in uniform (near-black shirt and trousers, cap, silver
+    // badge, earpiece, boots), the same realistic build as the
+    // player and the crowd. The look is kept for the static fallback
+    // and the heal bookkeeping; the Ara figure is never recoloured.
+    const p = makeRiggedPerson({ x: gx, z: gz, heading: Math.PI, look, sex: 'm', kind: 'security' });
     if (!p || !p.group) return null; // crowd models not loaded yet
     person = p; model = p.model || guardModelFor(p);
     if (model && model.sex === 'm') break;
@@ -1943,8 +1961,10 @@ function buildRiggedGuardEntry(gname, gx, gz) {
   } catch (e) { marker = null; }
   // If the Atlas image had not decoded when the look was applied,
   // the guard kept his factory colours; ensureGuards retries the
-  // look once the image is ready (see the heal pass there).
-  const lookPending = (model && !atlasImageReady(model)) ? { model, look } : null;
+  // look once the image is ready (see the heal pass there). The Ara
+  // security figure wears a baked uniform and has no Atlas image,
+  // so he never waits on the heal.
+  const lookPending = (model && !model.ara && !atlasImageReady(model)) ? { model, look } : null;
   return { group: g, baseX: gx, baseZ: gz, phase: Math.random() * 6, person, walkAction, idleAction, marker, faceYaw: guardFaceYaw, look, lookPending };
 }
 // Last-resort guard: a Caleb scan clone. The scan has no skeleton,
@@ -4355,16 +4375,25 @@ function makeUSFlag() {
   flag.position.set(0.75, 0, 0);
   return flag;
 }
-// Uniformed forces: a police officer or a sailor, built from a normal
-// pedestrian (rigged if the crowd models are loaded, primitive if not)
-// with a cap, a badge or neckerchief, and a recoloured uniform. The cap
-// and badge sit on the front of the body: rigged models face -z, the
-// primitive figure faces +z. The uniform is tracked on the person, so
-// if the crowd upgrade swaps the body for a rigged one later, the
-// uniform can be re-applied (see updateOfficer).
+// Uniformed forces: a police officer or a sailor. The realistic Ara
+// uniform models wear the uniform already (navy police uniform with
+// cap and gold badge; white sailor dress with navy neck scarf), so
+// no primitive kit is added on top of them. The coat and leg colours
+// below only dress the hidden primitive stand-in used until the
+// models load, and the cap/badge kit in dressUniform is the fallback
+// for a figure that is not an Ara uniform model. The uniform is
+// tracked on the person, so if the crowd upgrade swaps the body for
+// a rigged one later, the uniform can be re-applied (see
+// updateOfficer).
 const OFFICER_SKINS = [0x2a1a12, 0x6b4a2f, 0xc89b7a, 0xe8b88a];
 function dressUniform(p, kind) {
   if (!p || !p.group) return;
+  // Ara uniform model: cap, badge and uniform are baked in. Adding
+  // the primitive kit would put a second cap and badge on him.
+  if (p.kind === 'police' || p.kind === 'sailor' || p.kind === 'security') {
+    p.uniform = kind; p.uniformGroup = p.group;
+    return;
+  }
   const front = p.rigged ? -1 : 1;
   const old = [];
   p.group.traverse(o => { if (o.userData && o.userData.uniformPart) old.push(o); });
@@ -4391,6 +4420,10 @@ function dressUniform(p, kind) {
 }
 function makeOfficer(kind, opts) {
   const o = Object.assign({}, opts);
+  // The realistic Ara uniform model for the role (see crowd.js
+  // UNIFORM_DEFS); coat and leg colours dress only the hidden
+  // primitive stand-in until the models load.
+  o.kind = kind === 'police' ? 'police' : 'sailor';
   if (kind === 'police') { o.coatColor = 0x1a2a4a; o.legColor = 0x141c28; }
   else { o.coatColor = 0xf2f2f2; o.legColor = 0xe8e8e8; }
   if (o.skinColor === undefined) o.skinColor = OFFICER_SKINS[Math.floor(Math.random() * OFFICER_SKINS.length)];
@@ -7174,7 +7207,9 @@ function endTrek() {
 function updateTrek(dt, t) {
   if (!trekActive) return;
   for (const p of trekPedestrians) updatePedestrian(p, dt);
-  separateCrowd(trekPedestrians);
+  // Walkers step around the player on the trek street, never through
+  // him (his own person boxes already keep him out of them).
+  separateCrowd(trekPedestrians, getPlayerPos(), dt);
   const tp = getPlayerPos();
   updateChatter(trekChatter, trekPedestrians, trekChatterBubbles, dt, tp ? tp.x : camera.position.x, tp ? tp.z : camera.position.z);
   hornTimer += dt;
@@ -7360,19 +7395,79 @@ function updateGuardPatrol(t, dt) {
     }
     return;
   }
+  const pp = getPlayerPos();
   for (const gp of guardPatrol) {
-    const phase = t * 0.45 + gp.phase;
-    const w = Math.sin(phase);
-    gp.group.position.x = gp.baseX + w * 1.8;
+    // Yield: a guard whose next patrol step would walk into the
+    // player holds his place (the patrol clock shifts, so he resumes
+    // from the same spot and pace) while he sidesteps around him.
+    // Without the hold, a player chasing the guard along the line
+    // gets swept through by the time-driven patrol x, person box or
+    // not, because the box only stops the player's own movement.
+    if (gp.patrolShift === undefined) gp.patrolShift = 0;
+    let phase = (t - gp.patrolShift) * 0.45 + gp.phase;
+    let patrolX = gp.baseX + Math.sin(phase) * 1.8;
+    let patrolHeld = false;
+    if (pp && dt > 0) {
+      const vx = 1.8 * 0.45 * Math.cos(phase);
+      const zNow = gp.zOff === undefined ? gp.baseZ : gp.zOff;
+      if (Math.abs(pp.x - patrolX) < 1.0 && Math.abs(pp.z - zNow) < 0.95 && vx * (pp.x - patrolX) > 0) {
+        gp.patrolShift += dt;
+        patrolHeld = true;
+        phase = (t - gp.patrolShift) * 0.45 + gp.phase;
+        patrolX = gp.baseX + Math.sin(phase) * 1.8;
+      }
+    }
+    // Step around the player: a guard whose patrol line runs through
+    // the player eases sideways to pass at arm's length instead of
+    // walking through him, then eases back onto his line. The
+    // sidestep is part of his real velocity below, so his stride
+    // and facing follow the step, pace by pace, with no gliding.
+    let targetZ = gp.baseZ;
+    if (gp.zOff === undefined) gp.zOff = gp.baseZ;
+    if (pp && Math.abs(pp.z - gp.zOff) < 0.95 && Math.abs(pp.x - patrolX) < 2.2) {
+      // The side is picked from the patrol line, not the current
+      // offset, so a player chasing the guard cannot flip the
+      // sidestep across his own position mid-pass.
+      const side = gp.baseZ >= pp.z ? 1 : -1;
+      targetZ = pp.z + side * 0.85;
+      targetZ = Math.max(gp.baseZ - 1.6, Math.min(gp.baseZ + 1.6, targetZ));
+    }
+    const prevZ = gp.zOff;
+    const maxZStep = 1.35 * Math.max(0, dt || 0);
+    gp.zOff += Math.max(-maxZStep, Math.min(maxZStep, targetZ - gp.zOff));
+    gp.group.position.x = patrolX;
+    gp.group.position.z = gp.zOff;
+    // Hard separation, last word: whatever the patrol and sidestep
+    // did this frame, the guard never ends it inside the player.
+    // A chasing player can corner the sidestep against its clamp,
+    // and the moving box then sweeps over him; stepping the guard
+    // back to arm's length keeps the pass a pass, never a merge.
+    if (pp) {
+      const gx = gp.group.position.x - pp.x, gz = gp.group.position.z - pp.z;
+      const gd = Math.hypot(gx, gz);
+      if (gd < 0.72) {
+        if (gd > 1e-4) {
+          gp.group.position.x = pp.x + gx / gd * 0.72;
+          gp.group.position.z = pp.z + gz / gd * 0.72;
+        } else {
+          gp.group.position.z = pp.z + 0.72;
+        }
+        gp.zOff = gp.group.position.z;
+      }
+    }
     // Pace by pace: the stride rate follows the actual patrol speed
-    // (velocity = 1.8 * 0.45 * cos(phase) m/s), so the feet plant
-    // with each step and slow to a stop at the turnarounds instead
-    // of skating. The Walk clip at timeScale 1 covers about
-    // 1.15 m/s, so timeScale is speed over 1.15.
-    const speed = 1.8 * 0.45 * Math.cos(phase);
+    // (velocity = 1.8 * 0.45 * cos(phase) m/s along the line, plus
+    // any sidestep), so the feet plant with each step and slow to a
+    // stop at the turnarounds instead of skating. The Walk clip at
+    // timeScale 1 covers about 1.15 m/s, so timeScale is speed over
+    // 1.15.
+    const speedX = patrolHeld ? 0 : 1.8 * 0.45 * Math.cos(phase);
+    const speedZ = dt > 0 ? (gp.zOff - prevZ) / dt : 0;
+    const speed = Math.hypot(speedX, speedZ);
     // Turn smoothly at the ends of the line instead of snapping 180
-    // degrees in one frame: step the yaw toward its target.
-    const targetYaw = (speed >= 0 ? Math.PI / 2 : -Math.PI / 2) + (gp.faceYaw || 0);
+    // degrees in one frame: step the yaw toward its target. While
+    // sidestepping he faces his real direction of travel.
+    const targetYaw = (speed > 0.05 ? Math.atan2(speedX, speedZ) : (speedX >= 0 ? Math.PI / 2 : -Math.PI / 2)) + (gp.faceYaw || 0);
     if (gp.yaw === undefined) gp.yaw = targetYaw;
     let dy = targetYaw - gp.yaw;
     while (dy > Math.PI) dy -= Math.PI * 2;
@@ -7382,7 +7477,7 @@ function updateGuardPatrol(t, dt) {
     gp.group.rotation.set(0, gp.yaw, 0);
     // Rigged guards carry their own walk mixer.
     if (gp.person) {
-      if (gp.walkAction) gp.walkAction.timeScale = Math.min(1.3, Math.abs(speed) / 1.15);
+      if (gp.walkAction) gp.walkAction.timeScale = Math.min(1.3, speed / 1.15);
       try { updateRiggedPerson(gp.person, dt); } catch (e) { /* animation is best effort */ }
     }
   }
@@ -7604,9 +7699,9 @@ function buildMission3() {
     // The tower legs are solid: their inner corners intrude 0.2 m into
     // the 2.4 m walkable deck, so the player would clip through them
     // without a collider. The gap between each pair of legs stays 2 m
-    // wide, so the walk north and south stays open, and the catwalk
-    // climb is click-driven (camera placement, not WASD), so the legs
-    // can never strand the climb.
+    // wide, so the walk north and south stays open. The catwalk
+    // climb path threads the same gap between the legs (see
+    // catwalkDesiredX), so the legs never strand the climb either.
     addBoxCollider(mission3Colliders, -2.2, tz - 0.6, -1.0, tz + 0.6);
     addBoxCollider(mission3Colliders, 1.0, tz - 0.6, 2.2, tz + 0.6);
   }
@@ -7624,8 +7719,13 @@ function buildMission3() {
     const plank = box(mission3, 0.9, 0.06, 1.1, 0x5a4632, 1.2, 0.6, z, z === 12 ? 'catwalk' : null, { roughness: 1 });
     if (z !== 12) plank.userData.clickable = true, plank.name = 'catwalk';
   }
-  const gapSign = new THREE.Sprite(new THREE.SpriteMaterial({ map: signTexture('GAP - 10 FT', '#111111', '#ffd166', ''), transparent: true, depthWrite: false }));
-  gapSign.scale.set(2.4, 0.6, 1); gapSign.position.set(1.2, 1.6, -3.5); mission3.add(gapSign);
+  // The gap warning is a small board on posts at the east rail, clear
+  // of the catwalk (planks span x 0.75 to 1.65) and of the camera
+  // centre. The old floating sprite sat in the middle of the deck at
+  // head height and hid the characters behind it.
+  const gapSign = makePostBoard('GAP - 10 FT', '', 0.9, 0.32, 1.25);
+  gapSign.name = 'gapSign';
+  gapSign.position.set(1.85, 1.25, -1.9); mission3.add(gapSign);
   // Four shaped charges on the cables, red and blinking.
   for (const cz of [-8, -4, 0, 4]) {
     const ch = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.35, 0.35), new THREE.MeshStandardMaterial({ color: 0x3a0a0a, emissive: 0xff2222, emissiveIntensity: 1.6, roughness: 0.4 }));
@@ -7677,7 +7777,9 @@ function startMission3() {
   // A mission always starts outside the valve room: clear the flag so
   // resetView below uses this mission's bounds, not the valve room's.
   inValveRoom = false;
-  state.mission = 3; state.climbStep = 0; resetView();
+  state.mission = 3; state.climbStep = 0; state.gapDone = false;
+  try { catwalkClimb = null; catwalkTargets = null; catwalkGroundY = 0; climbHolding = false; gapQteDone = false; } catch (e) { /* declared below */ }
+  resetView();
   // Third person on entering the mission, so the player sees himself.
   try { setThirdPerson(true); } catch (e) { /* camera is best effort */ }
   // The car is parked in the lot by the garden at the bridge approach.
@@ -7758,33 +7860,181 @@ function updateDeckChase(dt) {
     if (camera.position.z <= -2 || chaseTime > 40) completeDeckChase(chaseTime > 40);
   } catch (e) { completeDeckChase(true); }
 }
-// The catwalk climb is physical now: each step is a hand-over-hand pull.
-// Clicking the catwalk starts a hold - hold SPACE (or hold the prompt)
-// to pull yourself up. Releasing pauses the pull; the window is generous
-// and a slip just means trying again - never a fail state, never blocked.
+// The catwalk climb is visible work, not a camera jump: each hold
+// pulls the player along the planks toward the gap, plank by plank,
+// hands and feet alternating (the Act III ladder pose), and releasing
+// the hold rests him where he is because the path follows the hold
+// bar. Three holds still land on the same three dialogue beats, and
+// the third ends on the last plank south of the gap (z -1.2), where
+// the Caleb freeze choice begins. Targets are thirds of the distance
+// from wherever the climb starts, so the chase ending near the gap
+// and a click from the south end both climb forward, never backward
+// by teleport.
 let climbHolding = false, gapQteDone = false, gapActive = false;
+let catwalkClimb = null; // { progress, auto, fromX, fromZ, fromY, toZ, dirX, dirZ, rung }
+let catwalkTargets = null; // the three z targets for this climb
+let catwalkGroundY = 0; // feet height: 0 on deck, 0.63 on the planks
+let catwalkBones = null;
+function catwalkDesiredX(z) {
+  // The lane the climb follows at each z: west of Jade and Caleb at
+  // the south end, through the gap between the tower legs at z 6
+  // (the legs span x 1.0 to 2.2, over the planks), then east onto
+  // the planks themselves for the run to the gap.
+  if (z >= 8.2) return -0.65;
+  if (z >= 6.9) return -0.65 + (8.2 - z) / 1.3 * 1.2;
+  if (z >= 5.1) return 0.55;
+  if (z >= 4.0) return 0.55 + (5.1 - z) / 1.1 * 0.65;
+  return 1.2;
+}
+function catwalkPathPos(c) {
+  const p = Math.max(0, Math.min(1, c.progress));
+  const planks = Math.max(1, Math.round(Math.abs(c.toZ - c.fromZ) / 1.2));
+  const pf = p * planks;
+  const plank = Math.min(planks - 1, Math.floor(pf));
+  const frac = p >= 1 ? 1 : pf - plank;
+  // Each plank is a pull and a rest: most of the step happens in the
+  // first part of its slice, then he holds on before the next pull.
+  const stepT = Math.min(1, frac * 1.15);
+  const ease = stepT * stepT * (3 - 2 * stepT);
+  const zp = p >= 1 ? 1 : (plank + ease) / planks;
+  const z = c.fromZ + (c.toZ - c.fromZ) * zp;
+  const xT = Math.min(1, p / 0.25);
+  const xEase = xT * xT * (3 - 2 * xT);
+  const x = c.fromX + (catwalkDesiredX(z) - c.fromX) * xEase;
+  // Feet on the planks (top y 0.63) only while over them; on the
+  // deck lane west of them he stays at deck level, stepping up as
+  // he moves east onto the catwalk.
+  const plankY = x > 0.75 ? 0.63 : 0;
+  let y = c.fromY + (plankY - c.fromY) * xEase;
+  if (p > 0 && p < 1 && y > 0.1) y += Math.abs(Math.sin(pf * Math.PI)) * 0.05;
+  c.rung = plank + state.climbStep * 4;
+  return { x, y, z, rung: c.rung };
+}
+function catwalkBonesGet() {
+  if (catwalkBones) return catwalkBones;
+  const rig = getAvatar();
+  if (!rig) return null;
+  const m = {};
+  rig.traverse(o => { if (o.name) m[o.name] = o; });
+  catwalkBones = m;
+  return m;
+}
+function catwalkPose(rung) {
+  // Hand over hand, foot over foot, on top of the mixer pose (the
+  // Act III ladder pose): the reaching arm and the opposite stepping
+  // leg alternate every plank. The mixer re-sets the bones every
+  // frame, so the deltas never accumulate.
+  const bones = catwalkBonesGet();
+  if (!bones) return;
+  const deg = THREE.MathUtils.degToRad;
+  const delta = (name, d) => {
+    const bone = bones[name];
+    if (!bone) return;
+    const dq = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), deg(d));
+    bone.quaternion.multiply(dq);
+  };
+  if (rung % 2 === 0) {
+    delta('ShoulderL', 70); delta('LowerArmL', -30);
+    delta('ShoulderR', 30); delta('LowerArmR', -25);
+    delta('UpperLegR', 60); delta('LowerLegR', -70);
+    delta('UpperLegL', 15); delta('LowerLegL', -20);
+  } else {
+    delta('ShoulderR', 70); delta('LowerArmR', -30);
+    delta('ShoulderL', 30); delta('LowerArmL', -25);
+    delta('UpperLegL', 60); delta('LowerLegL', -70);
+    delta('UpperLegR', 15); delta('LowerLegR', -20);
+  }
+  delta('Torso', 8); delta('Head', -6);
+  // Re-seat the sneakers on the posed feet (same math as player.js
+  // updateSneakers; the bind constants are copied because
+  // avatarSneakers is private to player.js).
+  const rig = getAvatar();
+  if (!rig) return;
+  const bind = {
+    FootL: { bone: [0.205, 0.016, -0.180], pos: [0.207, 0.12, -0.129], group: 'sneakerL' },
+    FootR: { bone: [-0.108, 0.016, -0.180], pos: [-0.110, 0.12, -0.129], group: 'sneakerR' },
+  };
+  const v = new THREE.Vector3();
+  for (const name of ['FootL', 'FootR']) {
+    const b = bind[name];
+    const bone = bones[name];
+    let grp = null;
+    rig.traverse(o => { if (o.name === b.group) grp = o; });
+    if (!bone || !grp) continue;
+    bone.getWorldPosition(v);
+    rig.worldToLocal(v);
+    grp.position.set(
+      b.pos[0] + (v.x - b.bone[0]),
+      b.pos[1] + (v.y - b.bone[1]) * 0.75,
+      b.pos[2] + (v.z - b.bone[2])
+    );
+  }
+}
+function beginCatwalkClimb() {
+  const pp = getPlayerPos() || { x: camera.position.x, z: camera.position.z };
+  if (!catwalkTargets || state.climbStep === 0) {
+    const startZ = pp.z;
+    catwalkTargets = [1, 2, 3].map(i => startZ + (-1.2 - startZ) * i / 3);
+  }
+  const toZ = catwalkTargets[state.climbStep];
+  const dx = catwalkDesiredX(toZ) - pp.x, dz = toZ - pp.z;
+  const len = Math.hypot(dx, dz) || 1;
+  catwalkClimb = {
+    progress: 0, auto: false,
+    fromX: pp.x, fromZ: pp.z, fromY: catwalkGroundY || 0,
+    toZ, dirX: dx / len, dirZ: dz / len, rung: state.climbStep * 4
+  };
+  return catwalkClimb;
+}
 function climbStep(startHeld) {
   if (state.climbStep >= 3) { gapChoice(); return; }
   if (climbHolding) return;
   climbHolding = true;
+  beginCatwalkClimb();
   try {
     const ok = runHoldQTE({
       label: 'CLIMB - HAND OVER HAND',
       sub: 'Press and hold here - or keep holding the planks - to pull yourself up the catwalk. Release to rest, hold to climb.',
-      holdMs: 1200, windowMs: 8000, startHeld: !!startHeld,
+      holdMs: 2200, windowMs: 10000, startHeld: !!startHeld,
+      onProgress: (progress) => {
+        // Releasing rests him gripping the planks: the bar drains,
+        // but his body never slides back down the path. Holding
+        // again refills the bar to where he rests, then pulls on.
+        if (catwalkClimb) catwalkClimb.progress = Math.max(catwalkClimb.progress, progress);
+      },
       onDone: (done) => {
         climbHolding = false;
         if (done) advanceClimb();
-        else toast('You slip back a step - click the catwalk and press and hold to try again.');
+        else {
+          // A slip rests him on the planks where he reached; the
+          // next hold pulls from there to the same target. No jump
+          // back, no lost step.
+          if (catwalkClimb) {
+            const pos = catwalkPathPos(catwalkClimb);
+            camera.position.x = pos.x; camera.position.z = pos.z;
+            try { setPlayerPos(pos.x, pos.z); } catch (e) { /* ignore */ }
+            catwalkGroundY = pos.y;
+            catwalkClimb = null;
+          }
+          toast('You slip and rest on the planks - press and hold the catwalk planks, or hold SPACE, to climb again.');
+        }
       }
     });
-    if (!ok) { climbHolding = false; advanceClimb(); }
-  } catch (e) { climbHolding = false; advanceClimb(); }
+    // No prompt could run: the climb still happens on screen, timed
+    // by the frame loop instead of the hold bar.
+    if (!ok && catwalkClimb) catwalkClimb.auto = true;
+  } catch (e) { if (catwalkClimb) catwalkClimb.auto = true; }
 }
 function advanceClimb() {
+  if (catwalkClimb) {
+    catwalkClimb.progress = 1;
+    const pos = catwalkPathPos(catwalkClimb);
+    camera.position.x = pos.x; camera.position.z = pos.z;
+    try { setPlayerPos(pos.x, pos.z); } catch (e) { /* ignore */ }
+    catwalkGroundY = pos.y;
+    catwalkClimb = null;
+  }
   state.climbStep++;
-  const zPos = [8, 4, 0, -2][state.climbStep];
-  camera.position.z = zPos + 2; camera.position.y = 1.9;
   const lines = [
     'The wind hits the catwalk sideways. The whole bridge sways under your feet. Caleb grips the safety cable with both hands.',
     'Halfway up. The city glitters far below. Caleb is breathing hard - he hates heights, and he told you so three times already.',
@@ -8225,10 +8475,13 @@ let mission2Colliders = [];
 let mission3Colliders = [];
 let valveRoomColliders = [];
 let trekColliders = [];
-// People are solid to the player on foot: the crowd and the guards get
-// a small box each in the player's collider list, so he cannot walk
-// through a pedestrian or a guard. Only the crowd of the scene he is
-// in is listed, so the list stays short (the hub crowd is about 40
+// People are solid to the player on foot: the crowd, the guards and
+// the mission-site people (Jade and Caleb at the reservoir, Derrick
+// on the bridge) get a small box each in the player's collider list,
+// so he cannot walk through a pedestrian, a guard or a friend. Only
+// the people of the scene actually on screen are listed, so nobody
+// leaves a phantom box in a shared arrival lot where their scene is
+// hidden, and the list stays short (the hub crowd is about 40
 // people, the trek crowd about 30). The boxes are rebuilt from the
 // live positions each call, so they follow the walkers.
 function crowdBoxes(list) {
@@ -8240,16 +8493,22 @@ function crowdBoxes(list) {
   return out;
 }
 function activePersonBoxes() {
-  if (state.mission === 2 && mission2.visible) {
-    const out = crowdBoxes(cityPedestrians);
+  const out = [];
+  for (const h of humans) {
+    if (!h || !h.group || !h.group.parent || !h.group.parent.visible) continue;
+    if (h.name === 'guard1' || h.name === 'guard2') continue; // patrol boxes below
+    const hx = h.group.position.x, hz = h.group.position.z;
+    out.push({ x0: hx - 0.3, z0: hz - 0.3, x1: hx + 0.3, z1: hz + 0.3 });
+  }
+  if (mission2.visible) {
+    for (const b of crowdBoxes(cityPedestrians)) out.push(b);
     for (const gp of guardPatrol) {
       if (!gp.group) continue;
       const gx = gp.group.position.x, gz = gp.group.position.z;
       out.push({ x0: gx - 0.3, z0: gz - 0.3, x1: gx + 0.3, z1: gz + 0.3 });
     }
-    return out;
   }
-  return [];
+  return out;
 }
 function act2Colliders() {
   // Real Astoria is its own scene: only its own building boxes apply
@@ -8510,16 +8769,34 @@ function animateFrame() {
   // (beginPlayerFrame already ran above, before the walk-up triggers,
   // so the camera is on the player and movement starts from his feet.)
   const sp = 0.05;
-  const mv = moveDelta(keys, state.yaw, sp);
-  const resolved = resolveMove(camera.position.x, camera.position.z, mv.dx, mv.dz, act2Colliders());
-  camera.position.x = resolved.x; camera.position.z = resolved.z;
-  camera.position.x = Math.max(camBounds.x[0], Math.min(camBounds.x[1], camera.position.x));
-  camera.position.z = Math.max(camBounds.z[0], Math.min(camBounds.z[1], camera.position.z));
+  if (catwalkClimb) {
+    // The climb path owns the player while a hold runs: WASD cannot
+    // pull him off the planks, and the camera follows the path, so
+    // the climb is watched, not teleported. The auto fallback (no
+    // hold prompt could run) advances on frame time instead.
+    if (catwalkClimb.auto) catwalkClimb.progress = Math.min(1, catwalkClimb.progress + dt / 2.2);
+    const cpos = catwalkPathPos(catwalkClimb);
+    camera.position.x = cpos.x; camera.position.z = cpos.z;
+    catwalkGroundY = cpos.y;
+    try { setPlayerPos(cpos.x, cpos.z); } catch (e) { /* ignore */ }
+    if (catwalkClimb.auto && catwalkClimb.progress >= 1) { climbHolding = false; advanceClimb(); }
+  } else {
+    const mv = moveDelta(keys, state.yaw, sp);
+    const resolved = resolveMove(camera.position.x, camera.position.z, mv.dx, mv.dz, act2Colliders());
+    camera.position.x = resolved.x; camera.position.z = resolved.z;
+    camera.position.x = Math.max(camBounds.x[0], Math.min(camBounds.x[1], camera.position.x));
+    camera.position.z = Math.max(camBounds.z[0], Math.min(camBounds.z[1], camera.position.z));
+    // Stepping off the planks back to deck level eases down instead
+    // of dropping in one frame.
+    if (catwalkGroundY > 0 && (keys['w'] || keys['a'] || keys['s'] || keys['d'])) {
+      catwalkGroundY = Math.max(0, catwalkGroundY - dt * 1.4);
+    }
+  }
   // Get in car: the button is a proximity offer, refreshed every
   // frame he is on foot, so it appears when he walks up to his car
   // and goes away when he walks off.
   try { updateGetInButton(); } catch (e) { /* button is best effort */ }
-  const moving = keys['w'] || keys['a'] || keys['s'] || keys['d'];
+  const moving = !!catwalkClimb || keys['w'] || keys['a'] || keys['s'] || keys['d'];
   const strafing = (keys['a'] ? -1 : 0) + (keys['d'] ? 1 : 0);
   camera.rotation.order = 'YXZ';
   const sway = document.getElementById('dialogue').classList.contains('hidden') ? 1 : 0.4;
@@ -8533,7 +8810,7 @@ function animateFrame() {
   camera.rotation.z = Math.sin(t * 0.5) * wind * sway - strafing * 0.02 * sway;
   const bobAmp = moving ? 0.035 : 0.008;
   const bobFreq = moving ? 5.2 : 0.8;
-  camera.position.y = (state.mission === 3 ? 1.9 : 1.7) + Math.sin(t * bobFreq) * bobAmp * sway;
+  camera.position.y = (state.mission === 3 ? 1.9 + catwalkGroundY : 1.7) + Math.sin(t * bobFreq) * bobAmp * sway;
   if (waterMesh) waterMesh.position.y = DAM_WATER_Y + Math.sin(t * 0.6) * 0.02;
   for (const ch of chargeMeshes) {
     if (!state.derrickDown && ch.material.emissive) ch.material.emissiveIntensity = 1.2 + Math.sin(t * 5) * 0.8;
@@ -8623,7 +8900,9 @@ function animateFrame() {
     // not take the whole frame (and with it the render) down with
     // it. The error still lands on the banner via logFrameError.
     for (const p of cityPedestrians) { try { updatePedestrian(p, dt); } catch (e) { logFrameError(e); } }
-    try { separateCrowd(cityPedestrians); } catch (e) { logFrameError(e); }
+    // The player is a fixed person to the crowd: walkers step around
+    // him instead of brushing through him.
+    try { separateCrowd(cityPedestrians, getPlayerPos(), dt); } catch (e) { logFrameError(e); }
     updateChatter(cityChatter, cityPedestrians, cityChatterBubbles, dt, camera.position.x, camera.position.z);
     // A city car honks when the player steps into the road ahead of
     // it: close ahead in its direction of travel and in its lane.
@@ -8699,7 +8978,23 @@ function animateFrame() {
   // Third-person: show the player avatar and put the camera behind it.
   {
     const mv2 = moveDelta(keys, state.yaw, 1);
-    applyPlayerPresence({ scene, camera, x: camera.position.x, z: camera.position.z, yaw: state.yaw, pitch: state.pitch, moving, moveDx: mv2.dx, moveDz: mv2.dz, dt, t, eyeY: state.mission === 3 ? 1.9 : 1.7, camBounds });
+    applyPlayerPresence({
+      scene, camera, x: camera.position.x, z: camera.position.z,
+      yaw: state.yaw, pitch: state.pitch, moving,
+      moveDx: catwalkClimb ? catwalkClimb.dirX : mv2.dx,
+      moveDz: catwalkClimb ? catwalkClimb.dirZ : mv2.dz,
+      dt, t, eyeY: state.mission === 3 ? 1.9 + catwalkGroundY : 1.7,
+      groundY: state.mission === 3 ? catwalkGroundY : 0, camBounds
+    });
+    if (catwalkClimb) {
+      // Face along the climb and pose hand over hand on the planks,
+      // after the presence pass has placed the avatar and run the
+      // mixer, so the pose deltas land on this frame's bones.
+      try {
+        const rig = getAvatar();
+        if (rig) { rig.rotation.y = Math.atan2(catwalkClimb.dirX, catwalkClimb.dirZ); catwalkPose(catwalkClimb.rung); }
+      } catch (e) { /* pose is best effort */ }
+    }
   }
   updatePressureGauges(dt, t); // valve-room gauges: needles ease to the live pressure, sight-glass water flows
   renderer.render(scene, camera);
