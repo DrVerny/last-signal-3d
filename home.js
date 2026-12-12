@@ -734,6 +734,46 @@ function textSprite(text, bg, fg, sub) {
   const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false }));
   return s;
 }
+// A real wall board for building names: dark navy back, gold frame,
+// cream name, gold area line, the same standard as act2.js
+// makeWallBoard. home.js has no makeWallBoard, so this is a local copy.
+function homeBoardFaceTexture(name, sub, w, h) {
+  const cw = 1024, ch = Math.max(128, Math.round(1024 * h / w));
+  const c = document.createElement('canvas'); c.width = cw; c.height = ch;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#14202e'; ctx.fillRect(0, 0, cw, ch);
+  const lw = Math.max(6, Math.round(ch * 0.04));
+  ctx.strokeStyle = '#ffd166'; ctx.lineWidth = lw;
+  ctx.strokeRect(lw, lw, cw - 2 * lw, ch - 2 * lw);
+  ctx.strokeStyle = 'rgba(255,209,102,0.45)'; ctx.lineWidth = Math.max(2, Math.round(ch * 0.012));
+  ctx.strokeRect(lw * 3, lw * 3, cw - 6 * lw, ch - 6 * lw);
+  ctx.textAlign = 'center';
+  if (sub) {
+    ctx.fillStyle = '#f2e9d8';
+    fitSignFont(ctx, name, cw - 90, Math.round(ch * 0.42), 'bold ');
+    ctx.fillText(name, cw / 2, ch * 0.48);
+    ctx.fillStyle = '#ffd166';
+    fitSignFont(ctx, sub, cw - 90, Math.round(ch * 0.22), '');
+    ctx.fillText(sub, cw / 2, ch * 0.82);
+  } else {
+    ctx.fillStyle = '#f2e9d8';
+    fitSignFont(ctx, name, cw - 90, Math.round(ch * 0.5), 'bold ');
+    ctx.fillText(name, cw / 2, ch * 0.62);
+  }
+  ctx.textAlign = 'left';
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+function homeWallBoard(name, sub, w, h) {
+  const g = new THREE.Group();
+  const back = new THREE.Mesh(new THREE.BoxGeometry(w + 0.24, h + 0.24, 0.12), mat(0x0e141c, { roughness: 0.7 }));
+  back.castShadow = true; back.userData.boardPart = 'back'; g.add(back);
+  const face = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: homeBoardFaceTexture(name, sub, w, h) }));
+  face.position.z = 0.07; face.userData.boardPart = 'face'; g.add(face);
+  g.userData.face = face; g.userData.boardName = name; g.userData.boardSub = sub || '';
+  g.userData.boardW = w; g.userData.boardH = h;
+  return g;
+}
 function nightSkyTexture() {
   const c = document.createElement('canvas'); c.width = 256; c.height = 256;
   const ctx = c.getContext('2d');
@@ -3248,15 +3288,36 @@ function buildTerminal(scene) {
   hbox(scene, 22, 1.0, 4, 0x6a6a62, 0, 0.5, -12, null, { roughness: 0.9 });
   const railMat = mat(0x9aa2a8, { metalness: 0.9, roughness: 0.3 });
   for (const rz of [-14.4, -13.2]) {
-    const rail = new THREE.Mesh(new THREE.BoxGeometry(22, 0.12, 0.12), railMat);
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(26, 0.12, 0.12), railMat);
     rail.position.set(0, 0.06, rz); scene.add(rail);
   }
+  // The 4 train as a bullet train: smooth white body, a green stripe, a
+  // continuous dark window band with the lit windows on it, and a tapered
+  // nose at the east end with a cab windshield and headlights. The body
+  // is 18 m (was 20) so the 2.5 m nose tip stops at x 11.5, clear of the
+  // east wall at x 12. The boarding trigger (hitBox 20 x 3 x 3) is
+  // unchanged, and the body keeps its boardTrain name and action.
   const train = new THREE.Group(); scene.add(train);
-  const tBody = new THREE.Mesh(new THREE.BoxGeometry(20, 2.4, 2.4), mat(0x2a4a6a, { roughness: 0.5, metalness: 0.4 }));
+  const tBody = new THREE.Mesh(new THREE.BoxGeometry(18, 2.4, 2.4), mat(0xf2f4f6, { roughness: 0.35, metalness: 0.3 }));
   tBody.position.set(0, 1.6, -13.8); tBody.castShadow = true; tBody.name = 'boardTrain'; tBody.userData.homeAction = 'boardTrain'; homeTargets.push(tBody); train.add(tBody);
+  const tStripe = new THREE.Mesh(new THREE.BoxGeometry(18.05, 0.4, 2.45), mat(0x1e6b41, { roughness: 0.45, metalness: 0.25 }));
+  tStripe.position.set(0, 0.9, -13.8); train.add(tStripe);
+  const tWinBand = new THREE.Mesh(new THREE.BoxGeometry(18.05, 0.9, 2.45), new THREE.MeshStandardMaterial({ color: 0x141c22, roughness: 0.2, metalness: 0.4 }));
+  tWinBand.position.set(0, 1.9, -13.8); train.add(tWinBand);
   for (let i = 0; i < 8; i++) {
     const win = new THREE.Mesh(new THREE.PlaneGeometry(1.2, 0.8), new THREE.MeshStandardMaterial({ color: 0x201808, emissive: 0xffd166, emissiveIntensity: 1.0 }));
-    win.position.set(-8 + i * 2.3, 1.7, -12.55); train.add(win);
+    win.position.set(-8 + i * 2.3, 1.9, -12.55); train.add(win);
+  }
+  // Nose: tapered cone pointing east (+x), 2.5 m long, base radius 1.2
+  // matching the 2.4 m body, with a dark windshield sleeve on its upper
+  // slope and headlights near the tip.
+  const tNose = new THREE.Mesh(new THREE.ConeGeometry(1.2, 2.5, 24), mat(0xf2f4f6, { roughness: 0.35, metalness: 0.3 }));
+  tNose.rotation.z = -Math.PI / 2; tNose.position.set(10.25, 1.6, -13.8); tNose.castShadow = true; train.add(tNose);
+  const tShield = new THREE.Mesh(new THREE.CylinderGeometry(0.27, 0.85, 1.2, 24, 1, true, -Math.PI / 2 - 0.95, 1.9), new THREE.MeshStandardMaterial({ color: 0x0e1a24, roughness: 0.08, metalness: 0.5 }));
+  tShield.rotation.z = -Math.PI / 2; tShield.position.set(10.4, 1.6, -13.8); train.add(tShield);
+  for (const wz of [-14.1, -13.5]) {
+    const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.1, 10, 8), new THREE.MeshBasicMaterial({ color: 0xfff2c0 }));
+    lamp.position.set(10.8, 1.45, wz); train.add(lamp);
   }
   hitBox(scene, 20, 3, 3, 0, 1.6, -13.8, 'boardTrain');
   // Signs: the platform and the entrance.
@@ -4035,8 +4096,29 @@ function buildNavyBarracks(scene) {
   addCeilingFan(scene, 0, 0);
   lamp(scene, -5, 3.0, 0, 0xffe0b0, 0.9, 14);
   lamp(scene, 5, 3.0, 0, 0xffe0b0, 0.9, 14);
-  const sign = textSprite('NAVY BARRACKS', '#2a2118', '#ffd166', 'US Navy - Brooklyn Navy Yard');
-  sign.scale.set(5, 1.25, 1); sign.position.set(0, 3.0, -5.8); scene.add(sign);
+  // The room sign is a real wall board hung flat on the north wall,
+  // not a floating sprite: dark navy board, gold frame, cream name,
+  // gold area line.
+  const sign = homeWallBoard('NAVY BARRACKS', 'US Navy - Brooklyn Navy Yard', 5.0, 1.2);
+  sign.name = 'wallBoard_NAVY_BARRACKS'; sign.position.set(0, 3.0, -5.85); scene.add(sign);
+  // Furniture the walking sailors must walk around, not through: the
+  // bunk mattresses and footlockers on both walls, the locker row, the
+  // duty desk, the flag pole and the bulletin board. 16 boxes, in the
+  // {minX, maxX, minZ, maxZ} form updatePedestrian reads.
+  const barracksObstacles = [];
+  for (const side of [-1, 1]) {
+    for (const bz of [-3, 0, 3]) {
+      const bx0 = Math.min(side * 7.6, side * 9.6), bx1 = Math.max(side * 7.6, side * 9.6);
+      barracksObstacles.push({ minX: bx0, maxX: bx1, minZ: bz - 0.45, maxZ: bz + 0.45 });
+      const fx0 = Math.min(side * 8.25, side * 8.95), fx1 = Math.max(side * 8.25, side * 8.95);
+      const fz0 = side < 0 ? bz - 1.15 : bz + 0.65, fz1 = side < 0 ? bz - 0.65 : bz + 1.15;
+      barracksObstacles.push({ minX: fx0, maxX: fx1, minZ: fz0, maxZ: fz1 });
+    }
+  }
+  barracksObstacles.push({ minX: -5, maxX: 5, minZ: -5.9, maxZ: -5.3 });
+  barracksObstacles.push({ minX: 2.7, maxX: 4.3, minZ: 4.1, maxZ: 4.9 });
+  barracksObstacles.push({ minX: -9.1, maxX: -8.9, minZ: -5.1, maxZ: -4.9 });
+  barracksObstacles.push({ minX: 5.8, maxX: 8.2, minZ: -5.9, maxZ: -5.8 });
   // Sailors on duty: one by the flag, one by the duty desk, two walking
   // the hall floor. The two standing sailors hold the Idle clip, face
   // their post, and can be tapped to talk.
@@ -4055,7 +4137,7 @@ function buildNavyBarracks(scene) {
     h2.userData.staffRole = 'Sailor'; h2.userData.staffLine = 'Duty desk. Sign the log if you are staying, sailor.'; h2.userData.staffVoice = 'staff';
   }
   for (let i = 0; i < 2; i++) {
-    const w = makeOfficer('navy', { bounds: { minX: -9, maxX: 9, minZ: -5, maxZ: 5 }, speed: 0.7 + Math.random() * 0.3 });
+    const w = makeOfficer('navy', { bounds: { minX: -9, maxX: 9, minZ: -5, maxZ: 5 }, speed: 0.7 + Math.random() * 0.3, obstacles: barracksObstacles });
     if (w) { scene.add(w.group); roomWalkers.push(w); }
   }
   addExitDoor(scene, { x: 0, z: 5.9, ry: Math.PI, label: 'EXIT - BARRACKS DOOR' });
