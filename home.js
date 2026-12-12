@@ -1086,14 +1086,18 @@ function buildPrologueDriveScene() {
     // Driver's seat, left side, sitting in the cabin. He is scaled to
     // 0.62, not 0.72: at 0.72 his head sat at about 1.28 m, right at the
     // cabin roof, so from the chase camera he read as sitting ON TOP of
-    // the car. The seat base is y 0.44, not 0.02: at 0.02 the rigged
+    // the car. The seat base is y 0.35, not 0.02: at 0.02 the rigged
     // driver's head sat at 0.66 m, buried below the cabin floor (0.83)
     // inside the solid lower body, and his feet dangled at y 0.04,
-    // below the body bottom (0.30), poking out from under the car. At
-    // 0.44 his head is at 1.08 m, the same height as the in-car camera
-    // (headPos), in the cabin and seen only through the glass, and his
-    // feet sit at 0.46 m, inside the body.
-    driver.position.set(-0.38, 0.44, 0.35);
+    // below the body bottom (0.30), poking out from under the car. The
+    // 0.44 seat was measured on the old Quaternius rig (head 1.08 m);
+    // on the Ara rig it left the head at 1.38 m with the crown at
+    // 1.48 m, through the roof at 1.39 m. At 0.35, with the
+    // forward-lean sit pose, his head is at 1.22 m and the crown at
+    // 1.32 m, under the roof, seen only through the glass, and his
+    // feet sit at 0.59/0.88 m, inside the body. The in-car camera
+    // sits at the eye point (eyePos).
+    driver.position.set(-0.38, 0.35, 0.35);
     driver.rotation.set(0, 0, 0);
     driver.scale.set(0.62, 0.62, 0.62);
     plDriveCar.add(driver);
@@ -1272,10 +1276,10 @@ function updatePrologueDrive(dt, t) {
     plDriveCar.position.x = plDriveCarX;
     // Nose tips toward the steering direction, so the steer reads.
     plDriveCar.rotation.y = Math.PI - steer * 0.12;
-    if (plDriveView === 'incar' && plDriveCar.userData.headPos) {
+    if (plDriveView === 'incar' && (plDriveCar.userData.eyePos || plDriveCar.userData.headPos)) {
       // In-car view: from the driver's seat, over the steering wheel,
       // looking down the road through the windscreen.
-      const head = plDriveCar.localToWorld(plDriveCar.userData.headPos.clone());
+      const head = plDriveCar.localToWorld((plDriveCar.userData.eyePos || plDriveCar.userData.headPos).clone());
       homeCamera.position.set(head.x, head.y + Math.sin(t * 6) * 0.01, head.z);
       homeCamera.lookAt(head.x, 1.0, head.z - 20);
     } else {
@@ -3071,12 +3075,15 @@ function seatTerminalFront() {
   try { if (driver.parent) driver.parent.remove(driver); } catch (e) { /* ignore */ }
   setAvatarPose('sit');
   driver.visible = true;
-  // Driver's seat, left side, in the cabin. The seat base is y 0.44,
+  // Driver's seat, left side, in the cabin. The seat base is y 0.35,
   // not 0.02: at 0.02 his head sat buried below the cabin floor and
   // his feet dangled below the body bottom, poking out from under
-  // the car. At 0.44 his head is at 1.08 m, the in-car camera height,
-  // seen only through the glass, and his feet sit inside the body.
-  driver.position.set(-0.38, 0.44, 0.35);
+  // the car. The 0.44 seat was measured on the old Quaternius rig
+  // (head 1.08 m); on the Ara rig it left the crown at 1.48 m,
+  // through the sedan roof at 1.39 m. At 0.35, with the forward-lean
+  // sit pose, the crown is at 1.32 m, under the roof, seen only
+  // through the glass, and his feet sit inside the body.
+  driver.position.set(-0.38, 0.35, 0.35);
   driver.rotation.set(0, 0, 0);
   driver.scale.set(0.62, 0.62, 0.62);
   terminalFrontCar.add(driver);
