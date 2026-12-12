@@ -3,9 +3,10 @@
 Realistic humans for THE LAST SIGNAL, generated with Ara 3D Gen
 (ara3d 0.28.0, MIT licence, MakeHuman-based, no account or payment
 needed). The main characters (the player, Jade, Caleb, Nurse) use Ara
-models; role people (staff, officers, guards, vendors) and sitters
-keep the Quaternius rigs, and Walter stays the static Sam scan; see
-crowd.js and game.js for which set each person uses.
+models; uniformed role people (police, security guards, sailors) use
+Ara models generated already wearing the uniform; staff, vendors and
+sitters keep the Quaternius rigs, and Walter stays the static Sam
+scan; see crowd.js and game.js for which set each person uses.
 
 ## The six street crowd people
 
@@ -51,6 +52,31 @@ while lying); the train cast patrols the car on the Walk clip.
 - player 1.49 MB (high detail, -si 0.2, 256 px textures); jade 2.49 MB, caleb 2.32 MB,
   nurse 2.37 MB (medium detail). Total about 8.7 MB for the four.
   Raw exports were 7.8 to 14.1 MB each.
+
+## The uniformed role people
+
+Generated 2026-12-12, already wearing the uniform, so the exact
+colours are baked in and never recoloured. Params in params/.
+
+- police-m1.glb: man, 32, African, "Police Officer (USA)" preset,
+  navy uniform shirt and trousers, cap, gold badge, nameplate and
+  epaulettes. 0.98 MB, 12,124 tris, 1.80 m with cap.
+- police-f1.glb: woman, 30, Saxon, same navy police uniform, hair
+  bun under the cap. 1.04 MB, 12,384 tris, 1.67 m with cap.
+- security-m1.glb: man, 35, African, "Security Guard" preset,
+  near-black uniform, cap, silver badge, earpiece, boots. No
+  SECURITY lettering, so act2.js still adds the chest patch.
+  0.99 MB, 11,604 tris, 1.79 m with cap.
+- sailor-m1.glb: man, 28, Saxon, white dress uniform, navy neck
+  scarf, white cap. 1.01 MB, 12,457 tris, 1.73 m with cap.
+
+The cap is Ara's baseball cap (no peaked cap exists in Ara), worn
+brim-forward. Adding any garmentStyles entry to a preset recolours
+the whole uniform, so the params deliberately have none; the preset
+colours survive only without it. All face +Z with feet at y=0, same
+six clips, same slimming pipeline as the crowd set. crowd.js keeps
+them in their own pool by role tag, so a civilian never spawns in
+uniform and an officer never spawns as a civilian.
 
 ## How they were made (so a re-export stays correct)
 
