@@ -10,7 +10,7 @@ import { initFlashlight, toggleFlashlight, updateFlashlight } from './flashlight
 import { runHoldQTE } from './qte.js';
 import { showActionBanner, hideActionBanner, flashScreen, dist2D, makeActionMarker } from './action.js';
 import { grantPayout } from './economy.js';
-import { moveDelta, applyPlayerPresence, beginPlayerFrame, setPlayerPos, getPlayerPos, setThirdPerson, isThirdPerson, paintFaceOnMesh, addSkinToneVariation, addJointedFingers, addFaceFeatures, FIST_SCALE } from './player.js';
+import { moveDelta, applyPlayerPresence, beginPlayerFrame, setPlayerPos, getPlayerPos, setThirdPerson, isThirdPerson, resolveMove, paintFaceOnMesh, addSkinToneVariation, addJointedFingers, addFaceFeatures, FIST_SCALE } from './player.js';
 // THE LAST SIGNAL - Act I: The 4 Train - 3D prototype
 // Original short dialogue in the spirit of the script; no long verbatim copying.
 // Sealed choice: hidden until reveal. In demo mode it is simulated locally;
@@ -1102,7 +1102,7 @@ async function loadHumans() {
     // random start left him with his back to the camera half the
     // time and his face could not be seen front-on at spawn. The
     // others keep a random start direction.
-    humans.push({ group, name: def.name, ara: !!def.ara, baseScale: s, phase: Math.random() * 6, seated: def.key === 'walter', baseY: group.position.y, shadow: humanShadows[def.key] || null, walk: wr ? { minZ: wr.minZ, maxZ: wr.maxZ, speed: wr.speed, dir: def.key === 'caleb' ? 1 : (Math.random() < 0.5 ? 1 : -1), stepPhase: Math.random() * 6 } : null, mixer, rootBone, rootRest });
+    humans.push({ group, name: def.name, ara: !!def.ara, baseScale: s, phase: Math.random() * 6, seated: def.key === 'walter', baseY: group.position.y, shadow: humanShadows[def.key] || null, walk: wr ? { minZ: wr.minZ, maxZ: wr.maxZ, speed: wr.speed, homeX: def.x, dir: def.key === 'caleb' ? 1 : (Math.random() < 0.5 ? 1 : -1), stepPhase: Math.random() * 6 } : null, mixer, rootBone, rootRest });
     humanGroups.push(group);
     modelGroups[def.key] = { group };
   };
@@ -1478,9 +1478,17 @@ function animate() {
     beginPlayerFrame(camera, seated ? SEATED_EYE_Y : 1.6);
     if (!seated) {
       const mv = moveDelta(keys, state.yaw, sp);
-      camera.position.x += mv.dx; camera.position.z += mv.dz;
-      camera.position.x = Math.max(-1.05, Math.min(1.05, camera.position.x));
-      camera.position.z = Math.max(-7.0, Math.min(7.0, camera.position.z));
+      // People in the car are solid: Jade, Caleb, the Nurse and
+      // seated Walter each carry a small box, so the player cannot
+      // walk through anyone in the aisle. The boxes follow the
+      // walkers' live positions.
+      const peopleBoxes = humans.map(h => ({
+        x0: h.group.position.x - 0.3, z0: h.group.position.z - 0.3,
+        x1: h.group.position.x + 0.3, z1: h.group.position.z + 0.3
+      }));
+      const resolved = resolveMove(camera.position.x, camera.position.z, mv.dx, mv.dz, peopleBoxes);
+      camera.position.x = Math.max(-1.05, Math.min(1.05, resolved.x));
+      camera.position.z = Math.max(-7.0, Math.min(7.0, resolved.z));
     }
     camera.rotation.order = 'YXZ';
     // Slight handheld sway (depth-of-field feel comes from the vignette + grain overlays)
@@ -1605,6 +1613,24 @@ function animate() {
     g.position.z += w.dir * w.speed * dt;
     if (g.position.z > w.maxZ) { g.position.z = w.maxZ; w.dir = -1; }
     if (g.position.z < w.minZ) { g.position.z = w.minZ; w.dir = 1; }
+    // Step around the player in the narrow aisle: a walker whose
+    // patrol line runs through him eases sideways to squeeze past at
+    // arm's length instead of walking through him, then eases back
+    // onto the home line. The aisle is only about 2 m wide, so the
+    // pass is a close squeeze, the way people pass in a real train.
+    const pp = getPlayerPos();
+    let targetX = w.homeX;
+    if (pp && Math.abs(pp.z - g.position.z) < 1.3 && Math.abs(pp.x - w.homeX) < 0.8) {
+      // Squeeze past on the walker's own side where there is room;
+      // when the player stands against that side of the car, pass on
+      // the other side instead of brushing through him.
+      const side = w.homeX >= pp.x ? 1 : -1;
+      targetX = pp.x + side * 0.62;
+      if (targetX > 0.85 || targetX < -0.85) targetX = pp.x - side * 0.62;
+      targetX = Math.max(-0.85, Math.min(0.85, targetX));
+    }
+    const maxXStep = 0.55 * Math.max(0, dt || 0);
+    g.position.x += Math.max(-maxXStep, Math.min(maxXStep, targetX - g.position.x));
     w.stepPhase += w.speed * dt * 6;
     g.position.y = h.baseY + Math.abs(Math.sin(w.stepPhase)) * 0.025;
     // Face the direction of movement. The Ara models face +z in local
