@@ -6,10 +6,11 @@ import { speakLine, stopSpeaking, initVoiceUI } from './speak.js';
 import { registerHumans, updateSpeakingGestures } from './gestures.js';
 import { registerLipSyncHumans } from './lipsync.js';
 import { initSoundUI, setAmbient, setTension, soundTick, sfxDoor, sfxBoom, sfxGavel, sfxShutter, sfxRev, sfxTrainPass, sfxThud, sfxAlert } from './sound.js';
-import { runHoldQTE } from './qte.js';
-import { showActionBanner, hideActionBanner, flashScreen, dist2D, makeActionMarker, showBriefing } from './action.js';
+import { runHoldQTE, dismissQTE } from './qte.js';
+import { showActionBanner, hideActionBanner, flashScreen, dist2D, makeActionMarker, showBriefing, makePedestrian, updatePedestrian, attachObstacles, separateCrowd } from './action.js';
+import { makeRiggedPerson, onCrowdReady } from './crowd.js';
 import { grantPayout } from './economy.js';
-import { moveDelta, applyPlayerPresence, beginPlayerFrame, setPlayerPos, resolveMove, addBoxCollider } from './player.js';
+import { moveDelta, applyPlayerPresence, beginPlayerFrame, setPlayerPos, getPlayerPos, resolveMove, addBoxCollider, getAvatar, setAvatarPose, buildCar } from './player.js';
 import { concreteTex, asphaltTex, brickTex, woodTex, metalTex, steelTex, glassTex, cabinGlassTex, fabricTex, carpetTex, plasterTex, roofTex, tileTex, paintTex } from './textures.js';
 // THE LAST SIGNAL - Act III: The Human Signal - 3D prototype
 // Chapters from the script (short original dialogue in its spirit; no long
@@ -292,6 +293,10 @@ function roadTexture() {
     for (let i = 0; i < 120; i++) ctx.fillRect(Math.random() * w, Math.random() * h, 2, 2);
     ctx.fillStyle = '#e8e8e8';
     ctx.fillRect(10, 0, 6, h); ctx.fillRect(240, 0, 6, h);
+    // White lane-divider dashes at 3 m either side of the centre (the
+    // road is 15 m wide, so 3 m is 51 px from the centre): two lanes
+    // each way, the same mission standard as Act I and II.
+    for (let y = 0; y < h; y += 64) { ctx.fillRect(77, y, 6, 32); ctx.fillRect(179, y, 6, 32); }
     ctx.fillStyle = '#d8b400';
     for (let y = 0; y < h; y += 64) ctx.fillRect(124, y, 8, 32);
   }, 1, 4);
@@ -319,6 +324,113 @@ sun.castShadow = true; sun.shadow.mapSize.set(1024, 1024);
 // textures sit in flat light. A small bias keeps the textures from
 // shimmering with shadow acne.
 sun.shadow.camera.left = -20; sun.shadow.camera.right = 20; sun.shadow.camera.top = 20; sun.shadow.camera.bottom = -20; sun.shadow.bias = -0.0005; scene.add(sun);
+// ---------- New York world clock (Act I/II parity) ----------
+// The escape street and the bridge follow the live New York clock, the
+// same as Act II: America/New_York through Intl.DateTimeFormat, so DST
+// is handled by the platform. Interiors (control center, courtroom,
+// safehouse, press hall) keep their fixed story lighting. The clock
+// chip is the same #nyClock element Act II writes; when Act II never
+// loaded (a direct ?act=3 entry) this act creates it. Chapter 6 no
+// longer always shows dawn: the bridge follows the clock now, and the
+// board still says DAWN.
+const A3_NY_TIME_ZONE = 'America/New_York';
+let a3NyClockFmt = null;
+let a3NyClockEl = null;
+let a3CurrentMode = null;
+let a3BridgeSky = null, a3BridgeGlow = null;
+function a3GetNewYorkNow() {
+  try { const t = window.__lsNYClockTest; if (t && typeof t.hour === 'number') return { hour: t.hour, minute: t.minute || 0 }; } catch (e) { /* ignore */ }
+  try {
+    if (!a3NyClockFmt) a3NyClockFmt = new Intl.DateTimeFormat('en-US', { timeZone: A3_NY_TIME_ZONE, hour: 'numeric', minute: 'numeric', hour12: false });
+    const parts = a3NyClockFmt.formatToParts(new Date());
+    let hour = 0, minute = 0;
+    for (const p of parts) { if (p.type === 'hour') hour = parseInt(p.value, 10); if (p.type === 'minute') minute = parseInt(p.value, 10); }
+    if (hour === 24) hour = 0;
+    return { hour, minute };
+  } catch (e) { const d = new Date(); return { hour: d.getHours(), minute: d.getMinutes() }; }
+}
+function a3NyModeForHour(hour) {
+  if (hour >= 5 && hour < 10) return 'morning';
+  if (hour >= 10 && hour < 16) return 'day';
+  if (hour >= 16 && hour < 20) return 'dusk';
+  return 'night';
+}
+function a3NyClockLabel(hour, minute) {
+  const ap = hour >= 12 ? 'PM' : 'AM';
+  const h12 = hour % 12 === 0 ? 12 : hour % 12;
+  return h12 + ':' + String(minute).padStart(2, '0') + ' ' + ap;
+}
+// Street lamp heads: their emissive follows the clock (off by day, on
+// at dusk and night). The heads are collected when the escape lamps
+// are built.
+const a3LampHeads = [];
+function a3SetLampGlow(v) {
+  for (const h of a3LampHeads) { try { h.material.emissiveIntensity = v; } catch (e) { /* ignore */ } }
+}
+// The interior default: the act's own dawn-mauve lighting (sun 1.1,
+// ambient 0.5, hemi 0.45, background 0x2a2028, fog 0.016), restored
+// whenever an interior chapter starts.
+function a3SetInteriorLight() {
+  sun.intensity = 1.1; sun.color.set(0xffd9a0); sun.position.set(-14, 7, 8);
+  ambient.intensity = 0.5; hemi.intensity = 0.45; hemi.color.set(0xd8a8a0); hemi.groundColor.set(0x2a2418);
+  scene.background = new THREE.Color(0x2a2028); scene.fog.color.set(0x2a2028); scene.fog.density = 0.016;
+  a3SetLampGlow(0.9);
+}
+// The outdoor clock: the same four modes as Act II, so the escape
+// street and the bridge read the same as the Act II streets at the
+// same New York hour. The bridge dawn sky plane and sun glow only
+// show at dusk and night, when the sky is dark enough for them.
+function a3SetOutdoorMode(mode) {
+  a3CurrentMode = mode;
+  const darkSky = mode === 'dusk' || mode === 'night';
+  if (a3BridgeSky) a3BridgeSky.visible = darkSky;
+  if (a3BridgeGlow) a3BridgeGlow.visible = darkSky;
+  if (mode === 'day') {
+    scene.background.set(0x87b5d9); scene.fog.color.set(0x87b5d9); scene.fog.density = 0.008;
+    sun.intensity = 1.8; sun.color.set(0xfff2d8); sun.position.set(12, 20, 8);
+    hemi.intensity = 0.6; hemi.color.set(0xbfd8ff); hemi.groundColor.set(0x8a7a5a);
+    ambient.intensity = 0.5; a3SetLampGlow(0.05);
+  } else if (mode === 'morning') {
+    scene.background.set(0xa8c6e8); scene.fog.color.set(0xa8c6e8); scene.fog.density = 0.009;
+    sun.intensity = 1.2; sun.color.set(0xffd9a0); sun.position.set(18, 7, 4);
+    hemi.intensity = 0.5; hemi.color.set(0xcfe0f5); hemi.groundColor.set(0x8a7a5a);
+    ambient.intensity = 0.42; a3SetLampGlow(0.15);
+  } else if (mode === 'dusk') {
+    scene.background.set(0x2a1e33); scene.fog.color.set(0x2a1e33); scene.fog.density = 0.012;
+    sun.intensity = 0.58; sun.color.set(0xff8a3c); sun.position.set(-14, 6, 8);
+    hemi.intensity = 0.36; hemi.color.set(0x8a6a9a); hemi.groundColor.set(0x3a2a22);
+    ambient.intensity = 0.36; a3SetLampGlow(0.9);
+  } else {
+    scene.background.set(0x05070a); scene.fog.color.set(0x05070a); scene.fog.density = 0.012;
+    sun.intensity = 0.08; sun.color.set(0xfff2d8); sun.position.set(12, 20, 8);
+    hemi.intensity = 0.15; hemi.color.set(0x9db8d4); hemi.groundColor.set(0x2a2418);
+    ambient.intensity = 0.12; a3SetLampGlow(1.2);
+  }
+}
+function a3ApplyClock(force) {
+  const now = a3GetNewYorkNow();
+  const mode = a3NyModeForHour(now.hour);
+  const outdoors = state.chapter === 3 || state.chapter === 6;
+  if (outdoors) {
+    if (force || mode !== a3CurrentMode) a3SetOutdoorMode(mode);
+  } else {
+    if (force || a3CurrentMode !== 'interior') { a3SetInteriorLight(); a3CurrentMode = 'interior'; }
+  }
+  try {
+    if (!a3NyClockEl) {
+      a3NyClockEl = document.getElementById('nyClock');
+      if (!a3NyClockEl) {
+        a3NyClockEl = document.createElement('div');
+        a3NyClockEl.id = 'nyClock';
+        a3NyClockEl.style.cssText = 'margin-top:8px;font-size:12px;letter-spacing:1px;color:#9fb8c8;';
+        const hud = document.getElementById('hud');
+        if (hud) hud.appendChild(a3NyClockEl); else return;
+      }
+    }
+    a3NyClockEl.textContent = 'NEW YORK ' + a3NyClockLabel(now.hour, now.minute) + ' - ' + mode.toUpperCase();
+    a3NyClockEl.style.display = '';
+  } catch (e) { /* HUD readout is best effort */ }
+}
 function stdMat(opts) { return new THREE.MeshStandardMaterial(Object.assign({ roughness: 0.8, metalness: 0.05 }, opts)); }
 function box(parent, w, h, d, color, x, y, z, name, matOpts) {
   const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), matOpts ? stdMat(matOpts) : stdMat({ color }));
@@ -362,6 +474,33 @@ function resetView() {
   // beginPlayerFrame teleports the camera back to the old spot and
   // undoes the reset.
   try { setPlayerPos(v.pos[0], v.pos[2]); } catch (e) { /* ignore */ }
+  // Standing up from a pew or the cot, and dropping a climb or a
+  // descent, so Reset never leaves the player seated, lying or hanging
+  // on a ladder while the view jumps back to the chapter start.
+  if (courtSeated || cotLying) a3StandUpSeat();
+  if (a3Climb || a3Descent) { a3Climb = null; a3Descent = null; a3ClimbHolding = false; a3HideClimbBtn(); }
+  // Reset view pressed mid-escape (rooftop or SUV leg): the view jumps
+  // back to the street, so the escape must come back with it - back to
+  // the ladder run (phase 1). Left alone the player stands on the
+  // street in rooftop phase, the fire-escape trigger 12 m away, the
+  // rooftop banner up and no way forward. Restores the exact phase-1
+  // visuals startEscapeAction set, and drops any open climb prompt
+  // silently so a stale climb cannot teleport the player after the
+  // reset. The step goes back to 1 too, or the phase sync in
+  // updateEscapeAction would flip it straight back to phase 2.
+  if (state.chapter === 3 && escapeActionActive && (escapePhase === 2 || escapePhase === 3)) {
+    try { dismissQTE(); } catch (e) { /* no prompt open */ }
+    escapePhase = 1; state.escapeStep = 1; escapeInvuln = 0; escapeClimbing = false;
+    if (escapeMarkers.ladder) escapeMarkers.ladder.visible = true;
+    if (escapeMarkers.fire) escapeMarkers.fire.visible = false;
+    if (escapeMarkers.suv) escapeMarkers.suv.visible = false;
+    for (const b of escapeBarriers) b.mesh.visible = true;
+    if (escapeLight) escapeLight.intensity = 0;
+    if (escapeBeam) escapeBeam.visible = false;
+    if (rooftopHit) rooftopHit.visible = true;
+    setObjectives(2);
+    toast('Back to the street - run to the glowing LADDER.');
+  }
 }
 document.getElementById('resetViewBtn').onclick = resetView;
 canvas.style.touchAction = 'none';
@@ -404,7 +543,74 @@ addEventListener('keydown', e => { if (!actActive) return; keys[e.key.toLowerCas
 addEventListener('keyup', e => { if (!actActive) return; keys[e.key.toLowerCase()] = false; });
 // A keyup lost to a focus change would leave a movement key stuck on
 // forever: drop every held key when the window loses focus.
-addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
+addEventListener('blur', () => { for (const k in keys) keys[k] = false; a3ClimbHolding = false; });
+// ---------- Climb input: C key, right-click, or the CLIMB button ----------
+// C normally toggles first/third person (player.js, window bubble
+// listener). A capture-phase listener on document runs before it, so
+// at a climb or descent trigger C climbs instead, and everywhere else
+// it still toggles the camera. Right-click does the same. The CLIMB
+// button is the touch hold. E sits and lies down (pew, cot).
+let a3ClimbBtn = null;
+function a3ClimbBtnGet() {
+  if (a3ClimbBtn) return a3ClimbBtn;
+  const b = document.createElement('button');
+  b.id = 'a3ClimbBtn'; b.type = 'button'; b.textContent = 'CLIMB (hold)';
+  b.style.cssText = 'position:fixed;right:16px;bottom:110px;z-index:40;display:none;background:#ffd166;color:#111;border:0;border-radius:10px;padding:14px 20px;font-size:17px;font-weight:700;cursor:pointer;box-shadow:0 2px 10px rgba(0,0,0,0.4);';
+  b.addEventListener('pointerdown', e => { e.preventDefault(); a3ClimbPress(true); });
+  b.addEventListener('pointerup', () => { a3ClimbPress(false); });
+  b.addEventListener('pointercancel', () => { a3ClimbPress(false); });
+  b.addEventListener('pointerleave', () => { a3ClimbPress(false); });
+  document.body.appendChild(b);
+  a3ClimbBtn = b;
+  return b;
+}
+function a3ShowClimbBtn(show) {
+  const b = a3ClimbBtnGet();
+  b.style.display = show ? '' : 'none';
+  if (show) b.textContent = a3AtFireTrigger() ? 'CLIMB DOWN (hold)' : 'CLIMB (hold)';
+}
+function a3HideClimbBtn() { const b = a3ClimbBtnGet(); b.style.display = 'none'; }
+// A climb press: hold to climb the ladder, or a single press to start
+// the fire-escape descent. Only at a trigger; elsewhere it does nothing.
+function a3ClimbPress(down) {
+  if (!actActive) return;
+  if (a3AtLadderTrigger()) {
+    a3ClimbHolding = down;
+    if (down) startClimb();
+  } else if (a3AtFireTrigger()) {
+    if (down) startDescent();
+  }
+  if (!down) a3ClimbHolding = false;
+}
+document.addEventListener('keydown', e => {
+  if (!actActive) return;
+  if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
+  if (e.repeat) return;
+  const k = e.key.toLowerCase();
+  if (k === 'c') {
+    if (!a3AtLadderTrigger() && !a3AtFireTrigger()) return;
+    e.stopPropagation(); e.preventDefault();
+    a3ClimbPress(true);
+  } else if (k === 'e') {
+    a3ToggleSeat();
+  }
+}, true);
+document.addEventListener('keyup', e => {
+  if (e.key.toLowerCase() !== 'c') return;
+  a3ClimbHolding = false;
+}, true);
+canvas.addEventListener('pointerdown', e => {
+  if (!actActive) return;
+  if (e.pointerType === 'mouse' && e.button === 2) {
+    if (a3AtLadderTrigger() || a3AtFireTrigger()) { e.preventDefault(); a3ClimbPress(true); }
+  }
+});
+canvas.addEventListener('contextmenu', e => {
+  if (a3AtLadderTrigger() || a3AtFireTrigger()) e.preventDefault();
+});
+addEventListener('pointerup', e => {
+  if (e.pointerType === 'mouse' && e.button === 2) a3ClimbHolding = false;
+});
 addEventListener('resize', () => { if (!actActive) return; camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
 
 // ---------- Characters ----------
@@ -457,6 +663,75 @@ function addDurag(group) {
   const wrap = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.2, 0.06), cloth);
   wrap.position.set(0, 1.6, 0.1); wrap.castShadow = true; group.add(wrap);
 }
+// ---------- Ara civilians: the courtroom gallery, the witness, Derrick, Owen ----------
+// Civilians start as Caleb clones (so the scene is never empty) and are
+// swapped for realistic Ara people when the crowd models load. The role
+// figures (judge, lawyers, officer, leader, militants, AG, MTA) stay
+// clones: their suits and uniforms cannot be recoloured onto an Ara
+// outfit, whose clothes are baked photo textures. The swap keeps the
+// name, the spot and the facing, so the click toasts and the gestures
+// keep working.
+const a3CivilianSpots = [
+  { name: 'gallery1', group: 'gCourt', x: -3.5, z: 1, yaw: Math.PI, baseY: -0.35, sex: null },
+  { name: 'gallery2', group: 'gCourt', x: 3.5, z: 1, yaw: Math.PI, baseY: -0.35, sex: null },
+  { name: 'gallery3', group: 'gCourt', x: -3.5, z: 3, yaw: Math.PI, baseY: -0.35, sex: null },
+  { name: 'gallery4', group: 'gCourt', x: 3.5, z: 3, yaw: Math.PI, baseY: -0.35, sex: null },
+  { name: 'witness', group: 'gCourt', x: -3.2, z: -2.5, yaw: 0, baseY: -0.35, sex: null },
+  { name: 'derrick', group: 'gCourt', x: 4.5, z: 2, yaw: -0.5, baseY: 0, sex: 'm' },
+  { name: 'owen', group: 'gSafe', x: -2.5, z: -2, yaw: 0.4, baseY: 0, sex: 'm' },
+];
+const a3AraDone = {};
+function a3UpgradeCivilians() {
+  // Called when the crowd is ready, and again when the clones land, so
+  // whichever loads second triggers the swap. A spot already swapped is
+  // skipped. A spot whose Ara person cannot be built yet (models still
+  // loading) is left as a clone and retried on the next crowd-ready.
+  for (const s of a3CivilianSpots) {
+    if (a3AraDone[s.name]) continue;
+    const cur = modelGroups[s.name];
+    if (!cur || !cur.group) continue;
+    let p = null;
+    try { p = makeRiggedPerson({ kind: 'ara', sex: s.sex, x: s.x, z: s.z, heading: s.yaw, idle: true, speed: 0, baseY: s.baseY }); } catch (e) { p = null; }
+    if (!p) continue;
+    const old = cur.group;
+    const parent = old.parent;
+    if (parent) parent.remove(old);
+    for (let i = humans.length - 1; i >= 0; i--) { if (humans[i].name === s.name) humans.splice(i, 1); }
+    for (let i = humanGroups.length - 1; i >= 0; i--) { if (humanGroups[i] === old) humanGroups.splice(i, 1); }
+    const chapterGroup = s.group === 'gCourt' ? gCourt : gSafe;
+    chapterGroup.add(p.group);
+    const sc = p.group.scale.x || 1;
+    placeHuman(p.group, s.name, s.x, s.z, s.yaw, sc);
+    p.group.position.y = s.baseY;
+    a3AraDone[s.name] = true;
+  }
+  try { registerHumans(humans); } catch (e) { /* gestures are best effort */ }
+  try { registerLipSyncHumans(humans); } catch (e) { /* lip-sync is best effort */ }
+}
+// The press corps: seven realistic Ara reporters behind the barrier,
+// facing the podium. Built when the crowd models load; if they have not
+// loaded yet at build time, onCrowdReady retries. A reporter already
+// built is skipped, so the call is safe to repeat.
+const a3PressBuilt = {};
+function buildPressCorps() {
+  for (let i = 0; i < 7; i++) {
+    if (a3PressBuilt[i]) continue;
+    let p = null;
+    try { p = makeRiggedPerson({ kind: 'ara', x: -4.5 + i * 1.5, z: 5.2, heading: Math.PI, idle: true, speed: 0, baseY: 0 }); } catch (e) { p = null; }
+    if (!p) continue;
+    gPress.add(p.group);
+    const sc = p.group.scale.x || 1;
+    placeHuman(p.group, 'press' + (i + 1), -4.5 + i * 1.5, 5.2, Math.PI, sc);
+    a3PressBuilt[i] = true;
+  }
+  if (Object.keys(a3PressBuilt).length) {
+    try { registerHumans(humans); } catch (e) { /* gestures are best effort */ }
+    try { registerLipSyncHumans(humans); } catch (e) { /* lip-sync is best effort */ }
+  }
+  if (Object.keys(a3PressBuilt).length < 7) {
+    try { onCrowdReady(() => { buildPressCorps(); }); } catch (e) { /* ignore */ }
+  }
+}
 async function loadHumans() {
   const loader = new GLTFLoader();
   // Each model load races a 30 s timeout, as in Act I: a network request
@@ -487,50 +762,64 @@ async function loadHumans() {
     afterHuman();
   };
   const addCaleb = (caleb) => {
+    // The main Caleb is the Ara model now (Batch 3 parity): a realistic
+    // young man in a navy cap with a gold badge, already baked into the
+    // Ara file, so the navy recolour and the added cap, brim and badge
+    // are skipped. The old Caleb file is still loaded once, separately,
+    // as the clone base for the role figures (see addCalebClones).
     const cg = caleb.scene; cg.name = 'caleb';
     const cb = new THREE.Box3().setFromObject(cg); const cs = new THREE.Vector3(); cb.getSize(cs);
     const cscale = 1.68 / cs.y; cg.scale.setScalar(cscale);
-    const navy = new THREE.MeshStandardMaterial({ color: 0x1a3a5a, roughness: 0.85, metalness: 0.02 });
-    cg.traverse(o => { if (o.isMesh && o.material && o.material.name && o.material.name.indexOf('casualsuit') !== -1) o.material = navy; });
-    const capMat = new THREE.MeshStandardMaterial({ color: 0x16283f, roughness: 0.7 });
-    const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.125, 0.13, 0.07, 16), capMat);
-    crown.position.set(0, 1.81, 0); crown.castShadow = true; cg.add(crown);
-    const brim = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.012, 0.1), new THREE.MeshStandardMaterial({ color: 0x0a0a0a, roughness: 0.3 }));
-    brim.position.set(0, 1.775, 0.13); cg.add(brim);
-    const badge = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.01, 12), new THREE.MeshStandardMaterial({ color: 0xd4af37, metalness: 0.9, roughness: 0.25 }));
-    badge.rotation.x = Math.PI / 2; badge.position.set(-0.09, 1.32, 0.17); cg.add(badge);
-    const calebBase = { group: cg, scale: cscale };
     gControl.add(cg); placeHuman(cg, 'caleb', 1.4, 4.5, Math.PI, cscale);
-    // Stand-ins from Caleb's scan, recoloured: the judge, Owen Marsh, the
-    // Attorney General, an MTA official, Derrick in the gallery, and the
-    // masked leader of the van ambush.
+    afterHuman();
+  };
+  // The clone base: the old Caleb scan, loaded once, never placed in
+  // the scene itself. The role figures (judge, lawyers, officer, the
+  // masked leader and militants, the Attorney General, the MTA official)
+  // stay clones of it: their dark suits, uniforms and tactical gear are
+  // recoloured coats, and the Ara outfits are baked photo textures that
+  // cannot be recoloured to an exact uniform. The civilians (gallery,
+  // witness, Derrick, Owen) start as clones too, so the scene is never
+  // empty, and are upgraded to realistic Ara people when the crowd
+  // models load (see a3UpgradeCivilians).
+  const addCalebClones = (caleb) => {
+    const cg = caleb.scene; cg.name = 'calebBase';
+    const cb = new THREE.Box3().setFromObject(cg); const cs = new THREE.Vector3(); cb.getSize(cs);
+    const cscale = 1.68 / cs.y; cg.scale.setScalar(cscale);
+    const calebBase = { group: cg, scale: cscale };
     const judgeG = cloneCaleb(calebBase, 'judge', 0x1a1a1a, gCourt, 0, -4.5, 0);
     judgeG.position.y = 0.5; // stand on the raised dais behind the bench: head above the bench top
-    cloneCaleb(calebBase, 'owen', 0x5a4632, gSafe, -2.5, -2, 0.4);
     cloneCaleb(calebBase, 'ag', 0x222226, gPress, 2.5, -3, Math.PI);
     cloneCaleb(calebBase, 'mta', 0x3a3a40, gControl, 3.5, -1, -0.6);
-    cloneCaleb(calebBase, 'derrick', 0x3a3a3a, gCourt, 4.5, 2, -0.5);
-    const leaderG = cloneCaleb(calebBase, 'leader', 0x0a0a0a, gEscape, 0, -3, 0);
-    addDurag(leaderG); // the masked leader: face covered
-    // A live courtroom: two lawyers at the counsel tables, a witness in the
-    // stand, four people seated in the gallery pews, and a court officer.
     cloneCaleb(calebBase, 'lawyerP', 0x1a2a4a, gCourt, -2.6, 2.6, Math.PI);
     cloneCaleb(calebBase, 'lawyerD', 0x2a2a2e, gCourt, 2.6, 2.6, Math.PI);
+    cloneCaleb(calebBase, 'officer', 0x1a1a22, gCourt, 3.4, -3.0, 0);
+    // The masked leader stands by the bus's rear doors, facing them, and
+    // the two militants stand east of the bus on the road, clear of the
+    // ladder run. The bus moved to the west kerb (-6.2, 2), so the crew
+    // moved with it, and the militants stand on the road now, not on a
+    // sidewalk, so their feet sit at road level.
+    const leaderG = cloneCaleb(calebBase, 'leader', 0x0a0a0a, gEscape, -5.5, -3.5, 0);
+    addDurag(leaderG); // the masked leader: face covered
+    const mil1 = cloneCaleb(calebBase, 'militant1', 0x0a0a0a, gEscape, -4.0, 1.5, 1.2);
+    addDurag(mil1);
+    const mil2 = cloneCaleb(calebBase, 'militant2', 0x111114, gEscape, -3.6, 3.2, 1.2);
+    addDurag(mil2);
+    // Civilians, as clones first (see the note above): the gallery, the
+    // witness, Derrick and Owen. a3UpgradeCivilians swaps them for Ara
+    // people when the crowd models are ready.
+    cloneCaleb(calebBase, 'owen', 0x5a4632, gSafe, -2.5, -2, 0.4);
+    cloneCaleb(calebBase, 'derrick', 0x3a3a3a, gCourt, 4.5, 2, -0.5);
     const wit = cloneCaleb(calebBase, 'witness', 0x4a3a2a, gCourt, -3.2, -2.5, 0);
     wit.position.y = -0.35; // sunk so only the upper body shows above the stand: reads as seated
     for (const [gx, gz, nm] of [[-3.5, 1, 'gallery1'], [3.5, 1, 'gallery2'], [-3.5, 3, 'gallery3'], [3.5, 3, 'gallery4']]) {
       const gg = cloneCaleb(calebBase, nm, 0x3a3f45, gCourt, gx, gz, Math.PI);
       gg.position.y = -0.35; // seated in the gallery pew: torso above the bench back
     }
-    cloneCaleb(calebBase, 'officer', 0x1a1a22, gCourt, 3.4, -3.0, 0);
-    // The van ambush crew: two more militants by the militant van, durags on.
-    // They stand on the raised sidewalk, so their feet sit at its height.
-    const mil1 = cloneCaleb(calebBase, 'militant1', 0x0a0a0a, gEscape, -4.8, 1.5, 1.2);
-    mil1.position.y = 0.14; addDurag(mil1);
-    const mil2 = cloneCaleb(calebBase, 'militant2', 0x111114, gEscape, -4.2, 3.2, 1.2);
-    mil2.position.y = 0.14; addDurag(mil2);
     afterHuman();
+    a3UpgradeCivilians();
   };
+
   const addNurse = (nurse) => {
     const ng = nurse.scene; ng.name = 'nurse';
     const nb = new THREE.Box3().setFromObject(ng); const ns = new THREE.Vector3(); nb.getSize(ns);
@@ -569,9 +858,11 @@ async function loadHumans() {
   // the human groups directly.
   document.getElementById('loading').classList.add('hidden');
   startChapter1();
-  loadOne('models/jade.glb', addJade, 'Jade');
-  loadOne('models/caleb.glb', addCaleb, 'Caleb');
-  loadOne('models/adeyemi.glb', addNurse, 'Nurse Adeyemi');
+  loadOne('models/ara/jade.glb', addJade, 'Jade');
+  loadOne('models/ara/caleb.glb', addCaleb, 'Caleb');
+  loadOne('models/caleb.glb', addCalebClones, 'Caleb stand-ins');
+  loadOne('models/ara/nurse.glb', addNurse, 'Nurse Adeyemi');
+  try { onCrowdReady(() => { a3UpgradeCivilians(); buildPressCorps(); }); } catch (e) { /* crowd upgrade is best effort */ }
 }
 
 // ---------- Chapter 1: The Control Center ----------
@@ -673,7 +964,7 @@ function startChapter1() {
   // load: mouth estimation must never be able to hold the loading overlay
   // up. The morphs are ready before the first line needs them.
   try { registerLipSyncHumans(humans); } catch (e) { /* lip-sync is best effort */ }
-  state.chapter = 1; resetView(); hideToast();
+  state.chapter = 1; resetView(); hideToast(); try { a3ApplyClock(true); } catch (e) { /* clock is best effort */ }
   for (const [n, g] of Object.entries(GROUPS)) g.visible = (parseInt(n, 10) === 1);
   setObjectives(0); updateHUD();
   document.getElementById('timerLabel').textContent = 'EBS virus';
@@ -743,9 +1034,23 @@ function buildCourt() {
   blobShadow(gCourt, 0, 2.5, 1.2, 1.2, 0.5);
   blobShadow(gCourt, -4.5, 2, 0.9, 0.9, 0.5);
   blobShadow(gCourt, 4.5, 2, 0.9, 0.9, 0.5);
+  // The courtroom is solid: the pews, the witness stand, the defendant
+  // and counsel tables and the judge's bench platform all block the
+  // player, so he cannot walk through the furniture to the bench. The
+  // aisle between the pews (x -2..2) stays open, and the player walks
+  // around the tables by the side gaps (x past 5 and past -5), like a
+  // real courtroom: the tables span the room at z 1.1..2.8.
+  for (const gz of [1, 3, 5]) for (const gx of [-3.5, 3.5]) {
+    addBoxCollider(ch2Colliders, gx - 1.5, gz - 0.41, gx + 1.5, gz + 0.4); // pew + backrest
+  }
+  addBoxCollider(ch2Colliders, -3.9, -3.0, -2.5, -2.0); // witness stand
+  addBoxCollider(ch2Colliders, -1.7, 1.6, 1.7, 2.8); // defendant table
+  addBoxCollider(ch2Colliders, -3.4, 1.1, -1.8, 2.1); // counsel table, prosecution
+  addBoxCollider(ch2Colliders, 1.8, 1.1, 3.4, 2.1); // counsel table, defence
+  addBoxCollider(ch2Colliders, -3.0, -5.0, 3.0, -3.0); // judge's bench platform (raised dais)
 }
 function startChapter2() {
-  state.chapter = 2; resetView(); hideToast();
+  state.chapter = 2; resetView(); hideToast(); try { a3ApplyClock(true); } catch (e) { /* clock is best effort */ }
   for (const [n, g] of Object.entries(GROUPS)) g.visible = (parseInt(n, 10) === 2);
   reparentCast('jade', gCourt, -0.8, 2.8, Math.PI);
   reparentCast('caleb', gCourt, 0.8, 2.8, Math.PI);
@@ -818,8 +1123,8 @@ const vanCollider = { x0: 0, z0: 0, x1: 0, z1: 0 };
 function updateVanCollider() {
   if (!militantVan) return;
   const th = militantVan.rotation.y;
-  const hw = 1.1 * Math.abs(Math.cos(th)) + 2.3 * Math.abs(Math.sin(th));
-  const hd = 1.1 * Math.abs(Math.sin(th)) + 2.3 * Math.abs(Math.cos(th));
+  const hw = 1.0 * Math.abs(Math.cos(th)) + 2.45 * Math.abs(Math.sin(th));
+  const hd = 1.0 * Math.abs(Math.sin(th)) + 2.45 * Math.abs(Math.cos(th));
   vanCollider.x0 = militantVan.position.x - hw;
   vanCollider.x1 = militantVan.position.x + hw;
   vanCollider.z0 = militantVan.position.z - hd;
@@ -828,26 +1133,37 @@ function updateVanCollider() {
 // The militant van's chase: rammed into the bus, then it pulls back, turns
 // onto the road and drifts away down the street, looping behind the camera.
 const vanChase = { phase: 'rammed', t: 0, fromX: 0, fromZ: 0, fromYaw: 0, toX: 0, toZ: 0, toYaw: 0, z: 0, spawnT: 0 };
+// The escape-street pedestrians: people on the sidewalks, walking the
+// street like the Act I and II crowds, and the obstacles they avoid.
+// Built in buildEscape, updated in the animate loop.
+let escapePedestrians = [];
+let escapePedObstacles = [];
 function buildEscape() {
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(30, 30), stdMat({ map: concreteTex(8, 8), roughness: 1 }));
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), stdMat({ map: concreteTex(8, 8), roughness: 1 }));
   ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; gEscape.add(ground);
-  // The road: a marked asphalt strip running the length of the scene, so the
-  // chase plays out on a street the camera can see, not a blank floor.
-  const road = new THREE.Mesh(new THREE.PlaneGeometry(7, 34), new THREE.MeshStandardMaterial({ map: roadTexture(), roughness: 0.95 }));
+  // The road: 15 m wide, two lanes each way, the same mission standard
+  // as Act I and II: a yellow centre line, white lane dividers at 3 m
+  // either side of the centre, and white edge lines, so the chase plays
+  // out on a street the camera can see, not a blank floor.
+  const road = new THREE.Mesh(new THREE.PlaneGeometry(15, 34), new THREE.MeshStandardMaterial({ map: roadTexture(), roughness: 0.95 }));
   road.rotation.x = -Math.PI / 2; road.position.set(0, 0.02, 0); road.receiveShadow = true; gEscape.add(road);
-  for (const sx of [-1, 1]) box(gEscape, 2.2, 0.14, 34, 0x4a4d4f, sx * 4.6, 0.07, 0, null, { map: concreteTex(1, 12, '#5a5d60'), roughness: 1 }); // sidewalks
-  // Street lamps along the road.
+  for (const sx of [-1, 1]) box(gEscape, 2.2, 0.14, 34, 0x4a4d4f, sx * 8.6, 0.07, 0, null, { map: concreteTex(1, 12, '#5a5d60'), roughness: 1 }); // sidewalks
+  // Street lamps along the road, on the sidewalks at the road edge.
   const poleMetal = metalTex(1, 2, '#2a2f33');
-  for (const [lx, lz] of [[4.2, -6], [-4.2, 0], [4.2, 6]]) {
+  for (const [lx, lz] of [[8.6, -6], [-8.6, 0], [8.6, 6]]) {
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 4.5, 8), stdMat({ map: poleMetal, metalness: 0.6, roughness: 0.5 }));
     pole.position.set(lx, 2.25, lz); gEscape.add(pole);
     const head = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.12, 0.25), new THREE.MeshStandardMaterial({ color: 0x333333, emissive: 0xffc978, emissiveIntensity: 0.9 }));
     head.position.set(lx + (lx > 0 ? -0.3 : 0.3), 4.5, lz); gEscape.add(head);
+    a3LampHeads.push(head); // the clock dims the lamps by day, lights them at dusk and night
+    a3LampHeads.push(head); // the clock dims the lamps by day, lights them at dusk and night
+    a3LampHeads.push(head); // the clock dims the lamps by day, lights them at dusk and night
+    a3LampHeads.push(head); // the clock dims the lamps by day, lights them at dusk and night
   }
   // Police transport bus: the offender rides in this. Navy body, white band,
   // POLICE lettering, barred windows, flashing roof bar, rear doors (the
   // click target, same name as the old van doors so the escape still works).
-  const bus = new THREE.Group(); bus.position.set(0, 0, 2); bus.name = 'policeBus'; gEscape.add(bus);
+  const bus = new THREE.Group(); bus.position.set(-6.2, 0, 2); bus.name = 'policeBus'; gEscape.add(bus);
   // The bus is a real shell, not a solid box: the player steps inside
   // through the rear doors. Floor, side walls, front wall, rear wall in
   // two segments with a 1.4 m doorway, and the roof. DoubleSide so the
@@ -884,15 +1200,15 @@ function buildEscape() {
   // The doorway plug blocks it while the doors are shut and is removed
   // when they slide open (see openBusDoors). The benches and the mesh
   // partition are solid too, so the player cannot walk through them.
-  addBoxCollider(ch3Colliders, -1.45, -1, -1.15, 5); // west wall
-  addBoxCollider(ch3Colliders, 1.15, -1, 1.45, 5); // east wall
-  addBoxCollider(ch3Colliders, -1.3, 4.85, 1.3, 5.15); // front wall (south)
-  addBoxCollider(ch3Colliders, -1.3, -1.15, -0.7, -0.85); // rear wall, west of the doorway
-  addBoxCollider(ch3Colliders, 0.7, -1.15, 1.3, -0.85); // rear wall, east of the doorway
-  addBoxCollider(ch3Colliders, -1.2, 0, -0.7, 2.5); // west bench
-  addBoxCollider(ch3Colliders, 0.7, 0, 1.2, 2.5); // east bench
-  addBoxCollider(ch3Colliders, -1.2, 3.75, 1.2, 3.85); // wire mesh partition
-  busDoorCollider = { x0: -0.7, z0: -1.15, x1: 0.7, z1: -0.85 };
+  addBoxCollider(ch3Colliders, -7.65, -1, -7.35, 5); // west wall
+  addBoxCollider(ch3Colliders, -5.05, -1, -4.75, 5); // east wall
+  addBoxCollider(ch3Colliders, -7.5, 4.85, -4.9, 5.15); // front wall (south)
+  addBoxCollider(ch3Colliders, -7.5, -1.15, -6.9, -0.85); // rear wall, west of the doorway
+  addBoxCollider(ch3Colliders, -5.5, -1.15, -4.9, -0.85); // rear wall, east of the doorway
+  addBoxCollider(ch3Colliders, -7.4, 0, -6.9, 2.5); // west bench
+  addBoxCollider(ch3Colliders, -5.5, 0, -5.0, 2.5); // east bench
+  addBoxCollider(ch3Colliders, -7.4, 3.75, -5.0, 3.85); // wire mesh partition
+  busDoorCollider = { x0: -6.9, z0: -1.15, x1: -5.5, z1: -0.85 };
   ch3Colliders.push(busDoorCollider);
   const busBand = new THREE.Mesh(new THREE.BoxGeometry(2.62, 0.55, 6.02), stdMat({ map: metalTex(2, 1, '#d8d8d8'), roughness: 0.5, metalness: 0.1 }));
   busBand.position.set(0, 1.55, 0); bus.add(busBand);
@@ -975,38 +1291,18 @@ function buildEscape() {
   busLightMesh.position.set(0, 2.62, 0); bus.add(busLightMesh);
   busLight = new THREE.PointLight(0xffe9a8, 0.9, 7, 1.5);
   busLight.position.set(0, 2.3, 0); busLight.visible = false; bus.add(busLight);
-  vanDoorsHit = hitBox(gEscape, 2.8, 2.6, 0.8, 0, 1.3, -1.1, 'vanDoors');
-  // The militants' van: a dark van rammed nose-first into the bus's left
-  // flank. Its nose touches the bus side at (-1.3, 2.3), with a dust puff
-  // at the impact point. It pulls away and drifts down the road once the
-  // doors are ripped open (see updateVanChase in the animate loop).
-  militantVan = new THREE.Group();
-  militantVan.position.set(-3.0, 0, 0.8); militantVan.rotation.y = 0.85;
+  vanDoorsHit = hitBox(gEscape, 2.8, 2.6, 0.8, -6.2, 1.3, -1.1, 'vanDoors');
+  // The militants' van: a real sculpted van (buildCar), dark grey-blue,
+  // rammed nose-first into the bus's road-side flank. Its nose touches
+  // the bus east face at (-4.9, 2.3), with a dust puff at the impact
+  // point. It pulls away and drifts down the road once the doors are
+  // ripped open (see updateVanChase in the animate loop).
+  militantVan = buildCar(0x3d4756, { type: 'van' });
+  militantVan.position.set(-2.45, 0, 2.3); militantVan.rotation.y = -Math.PI / 2;
   gEscape.add(militantVan);
-  // Dark grey-blue, not near-black: the old #0d0d0f body with metalness
-  // 0.4 was invisible against the near-black street, especially on a
-  // phone screen. A light side stripe gives the silhouette an edge.
-  const mvBody = new THREE.Mesh(new THREE.BoxGeometry(2.2, 2.0, 4.6), stdMat({ map: metalTex(2, 1, '#3d4756'), roughness: 0.55, metalness: 0.12 }));
-  mvBody.position.set(0, 1.15, 0); mvBody.castShadow = true; mvBody.receiveShadow = true; militantVan.add(mvBody);
-  const mvStripe = new THREE.Mesh(new THREE.BoxGeometry(2.24, 0.18, 4.62), stdMat({ color: 0x7a8694, roughness: 0.5, metalness: 0.15 }));
-  mvStripe.position.set(0, 1.35, 0); militantVan.add(mvStripe);
-  const mvCab = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.9, 0.8), stdMat({ map: metalTex(1, 1, '#2f3a48'), roughness: 0.5, metalness: 0.12 }));
-  mvCab.position.set(0, 1.35, 2.0); militantVan.add(mvCab);
-  const mvShield = new THREE.Mesh(new THREE.PlaneGeometry(1.8, 0.7), new THREE.MeshStandardMaterial({ map: glassTex(), roughness: 0.1, metalness: 0.5 }));
-  mvShield.position.set(0, 1.4, 2.42); militantVan.add(mvShield);
-  for (const [wx, wz] of [[-1.12, -1.5], [1.12, -1.5], [-1.12, 1.5], [1.12, 1.5]]) {
-    const wh = makeWheel(0.42, 0.3, 'x');
-    wh.position.set(wx, 0.42, wz); militantVan.add(wh);
-    const arch = makeFenderArch(0.54, 0x3d4756);
-    arch.position.set(wx > 0 ? 1.11 : -1.11, 0.42, wz); militantVan.add(arch);
-  }
   updateVanCollider(); // the van is solid from the moment it is parked here
-  for (const hx of [-0.7, 0.7]) {
-    const hl = new THREE.Mesh(new THREE.CircleGeometry(0.12, 12), new THREE.MeshStandardMaterial({ color: 0xfff2c0, emissive: 0xffe9a0, emissiveIntensity: 1.5 }));
-    hl.position.set(hx, 0.9, 2.32); militantVan.add(hl);
-  }
   ramPuff = new THREE.Sprite(new THREE.SpriteMaterial({ map: GLOW_TEX, color: 0x9a8a7a, transparent: true, opacity: 0.5, depthWrite: false }));
-  ramPuff.scale.set(2.2, 1.4, 1); ramPuff.position.set(-1.5, 0.9, 2.3); gEscape.add(ramPuff);
+  ramPuff.scale.set(2.2, 1.4, 1); ramPuff.position.set(-4.9, 0.9, 2.3); gEscape.add(ramPuff);
   // Drift dust pool: small grey puffs that spawn at the van's rear wheels
   // while it slides, then grow and fade.
   for (let i = 0; i < 10; i++) {
@@ -1015,61 +1311,27 @@ function buildEscape() {
     dustPuffs.push({ sprite: s, life: 0, maxLife: 1 });
   }
   // A proper police car (sedan) parked on the east side of the street:
-  // the scene had a bus and a van but no police car. White body with a
-  // black hood and trunk, POLICE on the doors, a red/blue light bar, four
-  // real tyres, bumpers and headlights. Parked clear of the ladder run,
-  // the fire-escape path and the SUV approach; it does not drive. It is
-  // solid, like the bus.
-  const policeCar = new THREE.Group();
-  policeCar.position.set(4.5, 0, 8); policeCar.rotation.y = 0.15;
+  // a real sculpted sedan (buildCar), white body, with the red/blue
+  // light bar and POLICE plates on the doors. Parked at the east kerb
+  // (6.3, 8), clear of the ladder run, the fire-escape path and the SUV
+  // approach; it does not drive. It is solid, like the bus.
+  const policeCar = buildCar(0xf2f2f2, { type: 'sedan' });
+  policeCar.position.set(6.3, 0, 8); policeCar.rotation.y = 0.15;
   policeCar.name = 'policeCar'; gEscape.add(policeCar);
-  const pcBody = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.55, 4.4), stdMat({ color: 0xe8e8e8, roughness: 0.4, metalness: 0.3 }));
-  pcBody.position.set(0, 0.62, 0); pcBody.castShadow = true; pcBody.receiveShadow = true; policeCar.add(pcBody);
-  const pcHood = new THREE.Mesh(new THREE.BoxGeometry(1.78, 0.1, 1.0), stdMat({ color: 0x14161a, roughness: 0.4, metalness: 0.3 }));
-  pcHood.position.set(0, 0.92, -1.6); policeCar.add(pcHood);
-  const pcTrunk = new THREE.Mesh(new THREE.BoxGeometry(1.78, 0.1, 0.9), stdMat({ color: 0x14161a, roughness: 0.4, metalness: 0.3 }));
-  pcTrunk.position.set(0, 0.92, 1.6); policeCar.add(pcTrunk);
-  const pcCabin = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.55, 2.2), stdMat({ color: 0xe8e8e8, roughness: 0.4, metalness: 0.3 }));
-  pcCabin.position.set(0, 1.15, 0.1); pcCabin.castShadow = true; policeCar.add(pcCabin);
-  const pcGlass = glassTex();
-  const pcShield = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 0.5), new THREE.MeshStandardMaterial({ map: pcGlass, roughness: 0.1, metalness: 0.5 }));
-  pcShield.position.set(0, 1.2, -1.02); pcShield.rotation.x = -0.25; policeCar.add(pcShield);
-  const pcRear = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 0.5), new THREE.MeshStandardMaterial({ map: pcGlass, roughness: 0.1, metalness: 0.5 }));
-  pcRear.position.set(0, 1.2, 1.22); pcRear.rotation.y = Math.PI; pcRear.rotation.x = 0.25; policeCar.add(pcRear);
-  for (const sx of [-1, 1]) {
-    const pcWin = new THREE.Mesh(new THREE.PlaneGeometry(2.0, 0.45), new THREE.MeshStandardMaterial({ map: pcGlass, roughness: 0.1, metalness: 0.5 }));
-    pcWin.position.set(sx * 0.81, 1.2, 0.1); pcWin.rotation.y = sx > 0 ? Math.PI / 2 : -Math.PI / 2; policeCar.add(pcWin);
-    const pcPlate = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 0.4), new THREE.MeshStandardMaterial({ map: signTexture('POLICE', '#f8f8f8', '#14161a', ''), roughness: 0.6 }));
-    pcPlate.position.set(sx * 0.92, 0.72, 0.1); pcPlate.rotation.y = sx > 0 ? Math.PI / 2 : -Math.PI / 2; policeCar.add(pcPlate);
-    const pcWheel = makeWheel(0.34, 0.24, 'x');
-    pcWheel.position.set(sx * 0.85, 0.34, -1.35); policeCar.add(pcWheel);
-    const pcWheel2 = makeWheel(0.34, 0.24, 'x');
-    pcWheel2.position.set(sx * 0.85, 0.34, 1.35); policeCar.add(pcWheel2);
-    const pcArch = makeFenderArch(0.46, 0xe8e8e8);
-    pcArch.position.set(sx * 0.91, 0.34, -1.35); policeCar.add(pcArch);
-    const pcArch2 = makeFenderArch(0.46, 0xe8e8e8);
-    pcArch2.position.set(sx * 0.91, 0.34, 1.35); policeCar.add(pcArch2);
-    const pcHead = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.3), new THREE.MeshStandardMaterial({ color: 0xfff2c0, emissive: 0xffe9a0, emissiveIntensity: 1.5 }));
-    pcHead.position.set(sx * 0.55, 0.7, -2.21); policeCar.add(pcHead);
-    const pcTail = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.3), new THREE.MeshStandardMaterial({ color: 0xaa0000, emissive: 0xff2020, emissiveIntensity: 1.2 }));
-    pcTail.position.set(sx * 0.55, 0.7, 2.21); policeCar.add(pcTail);
-  }
   const pcBarBase = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.1, 0.35), stdMat({ color: 0x111111, roughness: 0.4 }));
   pcBarBase.position.set(0, 1.48, 0.1); policeCar.add(pcBarBase);
   const pcLightL = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.14, 0.3), new THREE.MeshStandardMaterial({ color: 0xaa0000, emissive: 0xff2020, emissiveIntensity: 1.2, roughness: 0.3 }));
   pcLightL.position.set(-0.28, 1.56, 0.1); policeCar.add(pcLightL);
   const pcLightR = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.14, 0.3), new THREE.MeshStandardMaterial({ color: 0x0000aa, emissive: 0x2040ff, emissiveIntensity: 1.2, roughness: 0.3 }));
   pcLightR.position.set(0.28, 1.56, 0.1); policeCar.add(pcLightR);
-  for (const bz of [-2.15, 2.15]) {
-    const pcBumper = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.18, 0.3), stdMat({ color: 0xc8ccd0, metalness: 0.8, roughness: 0.3 }));
-    pcBumper.position.set(0, 0.35, bz); policeCar.add(pcBumper);
+  for (const sx of [-1, 1]) {
+    const pcPlate = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 0.4), new THREE.MeshStandardMaterial({ map: signTexture('POLICE', '#f8f8f8', '#14161a', ''), roughness: 0.6 }));
+    pcPlate.position.set(sx * 0.92, 0.72, 0.1); pcPlate.rotation.y = sx > 0 ? Math.PI / 2 : -Math.PI / 2; policeCar.add(pcPlate);
   }
-  const pcGrille = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.2, 0.06), stdMat({ color: 0x222222, metalness: 0.6, roughness: 0.4 }));
-  pcGrille.position.set(0, 0.6, -2.21); policeCar.add(pcGrille);
-  // Parked at (4.5, 8), angled 0.15 rad: axis-aligned footprint
-  // x 3.28..5.72, z 5.69..10.31. Clear of the spawn walk (x 0), the
+  // Parked at (6.3, 8), angled 0.15 rad: axis-aligned footprint
+  // x 5.0..7.6, z 5.6..10.4. Clear of the spawn walk (x 0), the
   // ladder run and the SUV approach.
-  addBoxCollider(ch3Colliders, 3.28, 5.69, 5.72, 10.31);
+  addBoxCollider(ch3Colliders, 5.0, 5.6, 7.6, 10.4);
   // Rooftop (raised platform) with AC units and a parapet: gravel
   // membrane on top, concrete parapet, brushed-metal AC boxes.
   box(gEscape, 10, 0.4, 8, 0x3a3f42, -4, 2.6, -6, null, { map: roofTex(4, 3), roughness: 1 });
@@ -1084,22 +1346,145 @@ function buildEscape() {
     box(gEscape, 1.2, 0.08, 0.5, 0x1a1d20, 1.5, 2.6 - i * 0.5, -2.5 + i * 0.9, i === 2 ? 'fireEscape' : null, { map: stepSteel, roughness: 0.5, metalness: 0.4 });
   }
   hitBox(gEscape, 1.6, 3.0, 3.0, 1.5, 1.5, -0.5, 'fireEscape');
-  // Black SUV waiting in the alley: glossy black paint, glass cabin.
-  // The paint highlight is baked into the texture (paintTex): with no
-  // env map in the scene a dark standard material goes flat black no
-  // matter how low the metalness is. Chrome beltline and bumpers give
-  // the body its edges back.
-  box(gEscape, 2.0, 1.4, 4.4, 0x33383f, 5.5, 0.9, -1, 'suv', { map: paintTex(2, 1, '#33383f'), roughness: 0.22, metalness: 0.15 });
-  // Cabin: bright sky-blue glass, stepped in 0.2 m per side from the
-  // body so it reads as a greenhouse, not more bodywork. The old dark
-  // glass (#1a2836) was darker than the glossy body and vanished into
-  // it from the rear view at 3 m - the only view the player gets.
-  box(gEscape, 1.6, 0.7, 2.2, 0x111418, 5.5, 1.9, -1, null, { map: cabinGlassTex(), roughness: 0.05, metalness: 0.15 });
-  const chromeTex = steelTex(1, 1, '#b8bcc0');
-  for (const sx of [-1.01, 1.01]) box(gEscape, 0.04, 0.08, 4.2, 0xb8bcc0, 5.5 + sx, 1.15, -1, null, { map: chromeTex, roughness: 0.3, metalness: 0.6 });
-  box(gEscape, 2.02, 0.2, 0.12, 0xb8bcc0, 5.5, 0.45, 1.22, null, { map: chromeTex, roughness: 0.3, metalness: 0.6 });
-  box(gEscape, 2.02, 0.2, 0.12, 0xb8bcc0, 5.5, 0.45, -3.22, null, { map: chromeTex, roughness: 0.3, metalness: 0.6 });
-  hitBox(gEscape, 2.6, 2.2, 5.0, 5.5, 1.0, -1, 'suv');
+  // Black SUV waiting in the alley at the east kerb: a real sculpted
+  // SUV (buildCar), glossy black, with a real collision box so the
+  // player cannot walk through it, and the click target on top.
+  const suvCar = buildCar(0x33383f, { type: 'suv' });
+  suvCar.position.set(6.3, 0, -1); suvCar.name = 'suv'; gEscape.add(suvCar);
+  addBoxCollider(ch3Colliders, 5.3, -3.3, 7.3, 1.3); // SUV, solid
+  hitBox(gEscape, 2.6, 2.2, 5.0, 6.3, 1.0, -1, 'suv');
+  // A street building with the rebuilt facade standard: a base plinth,
+  // a cornice and a parapet, framed windows with sills and recessed
+  // glass on the street face, and a wall board with the name. The
+  // street face is the side toward the road (x 0). The building is
+  // solid, so the player cannot walk through it.
+  const a3Facade = (cx, cz, w, h, d, color, name) => {
+    const faceX = cx > 0 ? cx - d / 2 : cx + d / 2;
+    const dir = cx > 0 ? -1 : 1;
+    box(gEscape, w, h, d, color, cx, h / 2, cz, null, { map: brickTex(6, 4, '#8a6a4a', '#6a4a3a'), roughness: 0.95 });
+    box(gEscape, w + 0.3, 1.0, d + 0.3, 0x4a4a48, cx, 0.5, cz, null, { roughness: 0.9 }); // base plinth
+    box(gEscape, w + 0.3, 0.3, d + 0.3, 0xd8cfc0, cx, h - 0.15, cz, null, { roughness: 0.8 }); // cornice
+    box(gEscape, w + 0.1, 0.4, d + 0.1, 0x3a3a38, cx, h + 0.2, cz, null, { roughness: 0.9 }); // parapet
+    const floors = Math.max(1, Math.floor((h - 2) / 3));
+    for (let f = 0; f < floors; f++) {
+      const wy = 2.2 + f * 3;
+      if (wy + 0.75 > h - 0.5) break;
+      for (const wz of [cz - w / 4, cz + w / 4]) {
+        const trim = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.7, 1.4), stdMat({ color: 0xe8e2d4, roughness: 0.8 }));
+        trim.position.set(faceX + dir * 0.02, wy, wz); gEscape.add(trim);
+        const glass = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 1.4), new THREE.MeshStandardMaterial({ map: glassTex(), roughness: 0.1, metalness: 0.5 }));
+        glass.position.set(faceX + dir * 0.09, wy, wz); glass.rotation.y = dir > 0 ? Math.PI / 2 : -Math.PI / 2; gEscape.add(glass);
+        const sill = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.08, 1.5), stdMat({ color: 0xd8cfc0, roughness: 0.8 }));
+        sill.position.set(faceX + dir * 0.06, wy - 0.9, wz); gEscape.add(sill);
+      }
+    }
+    addBoxCollider(ch3Colliders, cx - d / 2, cz - w / 2, cx + d / 2, cz + w / 2);
+    if (name) {
+      const b = makeWallBoard(name, '', 4, 0.8); b.name = 'wallBoard_' + name.replace(/[^A-Za-z0-9]/g, '');
+      b.position.set(faceX + dir * 0.1, h - 1.2, cz); b.rotation.y = dir > 0 ? Math.PI / 2 : -Math.PI / 2; gEscape.add(b);
+    }
+  };
+  // Two rows of buildings close the street, their faces at x -9.7 and
+  // x 9.7, clear of the rooftop platform (west row starts at z -2,
+  // where the rooftop ends) and of the road.
+  a3Facade(-11.7, 1, 6, 10, 4, 0x7a6a58, 'HART & CO');
+  a3Facade(-11.7, 7, 6, 12, 4, 0x6a5a4a, 'QUEENSBORO ARMS');
+  a3Facade(11.7, -3, 6, 9, 4, 0x5a5a52, 'PLAZA DELI');
+  a3Facade(11.7, 3, 6, 11, 4, 0x7a6a5a, 'CITY CLEANERS');
+  a3Facade(11.7, 9, 6, 8, 4, 0x6a6a60, 'ASTORIA BOOKS');
+  // Street dressing, fitted to the wider road and kept out of the
+  // driving lanes: trees, benches and bins on the sidewalks, hydrants
+  // at the kerb, a crosswalk at z 6, and parked cars in the parking
+  // lanes at x -6.5 and x 6.5, clear of the bus, the SUV and the police
+  // car. Every parked car is solid.
+  const a3Tree = (x, z) => {
+    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.16, 1.6, 8), stdMat({ color: 0x5a4632, roughness: 0.95 }));
+    trunk.position.set(x, 0.8, z); trunk.castShadow = true; gEscape.add(trunk);
+    const top = new THREE.Mesh(new THREE.SphereGeometry(1.1, 10, 8), stdMat({ color: 0x2a5a2a, roughness: 0.95 }));
+    top.position.set(x, 2.4, z); top.castShadow = true; gEscape.add(top);
+    addBoxCollider(ch3Colliders, x - 0.25, z - 0.25, x + 0.25, z + 0.25);
+  };
+  for (const [tx, tz] of [[-9.2, -8], [9.2, -8], [-9.2, 4], [9.2, 4], [-9.2, 10], [9.2, 10]]) a3Tree(tx, tz);
+  const benchWood = woodTex(1, 1, '#6a5232', '#4a3620');
+  for (const [bx, bz] of [[-9.2, 0], [9.2, 0], [-9.2, 6], [9.2, 6]]) {
+    box(gEscape, 1.8, 0.1, 0.5, 0x6a5232, bx, 0.55, bz, null, { map: benchWood, roughness: 0.9 });
+    box(gEscape, 1.8, 0.5, 0.08, 0x6a5232, bx, 0.85, bz + 0.25, null, { map: benchWood, roughness: 0.9 });
+    addBoxCollider(ch3Colliders, bx - 0.9, bz - 0.3, bx + 0.9, bz + 0.3);
+  }
+  for (const [nx, nz] of [[-9.2, -2], [9.2, -2], [-9.2, 12], [9.2, 12]]) {
+    const bin = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.26, 0.8, 10), stdMat({ color: 0x3a4a3a, metalness: 0.5, roughness: 0.5 }));
+    bin.position.set(nx, 0.4, nz); bin.castShadow = true; gEscape.add(bin);
+    addBoxCollider(ch3Colliders, nx - 0.3, nz - 0.3, nx + 0.3, nz + 0.3);
+  }
+  for (const [hx, hz] of [[-7.8, -4], [7.8, -4], [-7.8, 8], [7.8, 8]]) {
+    const hyd = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.7, 8), stdMat({ color: 0xaa2222, roughness: 0.5, metalness: 0.3 }));
+    hyd.position.set(hx, 0.35, hz); hyd.castShadow = true; gEscape.add(hyd);
+    const cap = new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 6), stdMat({ color: 0xaa2222, roughness: 0.5, metalness: 0.3 }));
+    cap.position.set(hx, 0.75, hz); gEscape.add(cap);
+    addBoxCollider(ch3Colliders, hx - 0.2, hz - 0.2, hx + 0.2, hz + 0.2);
+  }
+  // Crosswalk at z 6, clear of the escape action (the ladder is at
+  // z -2, the SUV at z -1, the bus at z 2).
+  for (let i = 0; i < 8; i++) {
+    const stripe = new THREE.Mesh(new THREE.PlaneGeometry(0.7, 1.6), new THREE.MeshStandardMaterial({ color: 0xe8e8e8, roughness: 0.9 }));
+    stripe.rotation.x = -Math.PI / 2; stripe.position.set(-6.5 + i * 1.85, 0.03, 6); gEscape.add(stripe);
+  }
+  // Parked cars in the parking lanes, parallel to the kerb, facing
+  // along the street. West: clear of the bus (z -1..5). East: clear of
+  // the SUV (z -3.3..1.3) and the police car (z 5.6..10.4).
+  const a3ParkedCar = (color, type, x, z, yaw) => {
+    const c = buildCar(color, { type });
+    c.position.set(x, 0, z); c.rotation.y = yaw; gEscape.add(c);
+    const hw = 1.0, hd = type === 'van' ? 2.45 : 2.3;
+    addBoxCollider(ch3Colliders, x - hw, z - hd, x + hw, z + hd);
+  };
+  a3ParkedCar(0x8a2a2a, 'sedan', -6.5, -10, 0);
+  a3ParkedCar(0x2a4a6a, 'sedan', -6.5, -6, Math.PI);
+  a3ParkedCar(0x3a3a3a, 'hatchback', -6.5, 6, 0);
+  a3ParkedCar(0x5a6a3a, 'sedan', -6.5, 10, Math.PI);
+  a3ParkedCar(0x9a8a6a, 'sedan', 6.5, -10, Math.PI);
+  a3ParkedCar(0x4a4a4a, 'sedan', 6.5, -6, 0);
+  // The escape ladder: a real visible ladder, bright yellow rails with
+  // nine rungs, leaning on the rooftop's south face. Base at (-4, 0,
+  // -0.6), top at (-4, 2.8, -2). The player climbs it rung by rung
+  // (see the climb state machine), never a teleport.
+  const ladder = new THREE.Group();
+  ladder.position.set(-4, 0, -0.6); ladder.rotation.x = -0.4636; // lean 26.6 deg toward the rooftop
+  const railMat = stdMat({ color: 0xd8b400, roughness: 0.5, metalness: 0.3 });
+  for (const rx of [-0.3, 0.3]) {
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(0.06, 3.13, 0.06), railMat);
+    rail.position.set(rx, 1.565, 0); rail.castShadow = true; ladder.add(rail);
+  }
+  for (let i = 0; i < 9; i++) {
+    const rung = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.6, 8), railMat);
+    rung.rotation.z = Math.PI / 2; rung.position.set(0, (i + 0.5) * 0.348, 0); ladder.add(rung);
+  }
+  gEscape.add(ladder);
+  // Escape-street pedestrians: six people on the sidewalks, walking
+  // the street, avoiding the furniture and the parked cars. They use
+  // the same obstacle list as the player collision, so they never walk
+  // through a tree, a bench, a bin, a hydrant or a parked car.
+  // The player colliders are {x0, z0, x1, z1} (addBoxCollider), but the
+  // pedestrian obstacle check reads {minX, maxX, minZ, maxZ}, so the
+  // list is converted: without this the pedestrians walk straight
+  // through the benches, trees and parked cars.
+  escapePedObstacles = ch3Colliders.map(b => ({ minX: b.x0, maxX: b.x1, minZ: b.z0, maxZ: b.z1 }));
+  const pedSpots = [
+    { x: -8.6, z: -8, heading: 0, speed: 0.6 },
+    { x: -8.6, z: 0, heading: Math.PI, speed: 0.7 },
+    { x: -8.6, z: 8, heading: 0, speed: 0.5 },
+    { x: 8.6, z: -6, heading: Math.PI, speed: 0.65 },
+    { x: 8.6, z: 2, heading: 0, speed: 0.55 },
+    { x: 8.6, z: 10, heading: Math.PI, speed: 0.75 },
+  ];
+  for (const s of pedSpots) {
+    const p = makePedestrian({
+      kind: 'ara', x: s.x, z: s.z, heading: s.heading, speed: s.speed, idle: false,
+      bounds: s.x < 0 ? { x: [-9.5, -7.8], z: [-10, 12] } : { x: [7.8, 9.5], z: [-10, 12] },
+      obstacles: escapePedObstacles,
+    });
+    if (p) { gEscape.add(p.group); escapePedestrians.push(p); }
+  }
   // The plaza name as a board on posts standing on the rooftop (top
   // y 2.8): the posts are inset to +/-0.9 so they land on the platform
   // and clear the AC unit at x -2. There is no wall here to mount on.
@@ -1149,12 +1534,12 @@ function startEscapeTimer() {
 }
 function stopEscapeTimer() { if (escapeTimer) { clearInterval(escapeTimer); escapeTimer = null; } }
 function startChapter3() {
-  state.chapter = 3; state.escapeStep = 0; resetView(); hideToast();
+  state.chapter = 3; state.escapeStep = 0; resetView(); hideToast(); try { a3ApplyClock(true); } catch (e) { /* clock is best effort */ }
   if (rooftopHit) rooftopHit.visible = true; // the rooftop click target, hidden again once the player climbs up
   if (vanDoorsHit) vanDoorsHit.visible = true; // the van-doors click target, hidden again once the doors open
   for (const [n, g] of Object.entries(GROUPS)) g.visible = (parseInt(n, 10) === 3);
-  reparentCast('jade', gEscape, -0.9, 3.5, 0);
-  reparentCast('caleb', gEscape, 0.9, 3.5, 0);
+  reparentCast('jade', gEscape, -7.1, 3.5, 0);
+  reparentCast('caleb', gEscape, -5.3, 3.5, 0);
   setObjectives(0); updateHUD();
   setAmbient('chase'); // sirens and engine roar for the escape
   setTension(0.9);
@@ -1170,7 +1555,7 @@ function startChapter3() {
     toast('Something is wrong - the van just stopped. Click the van doors.');
   });
 }
-function escapeStep(from) {
+function escapeStep(from, done) {
   // Each escape beat only advances from its own target, so a stray click on
   // the SUV or the fire escape cannot skip the van doors or the rooftop.
   if (state.escapeStep === 0 && from !== 'vanDoors') return;
@@ -1191,8 +1576,8 @@ function escapeStep(from) {
     if (vanDoorsHit) vanDoorsHit.visible = false; // the big doors hitbox sits between the roof and the fire escape: left visible it swallows the later fire-escape click
     try { sfxDoor(); sfxBoom(); } catch (e) { /* ignore */ } // the doors tear off, the ram hits
     // Jade and Caleb step out of the back of the bus, by the leader.
-    reparentCast('jade', gEscape, -1.2, -2.2, 0);
-    reparentCast('caleb', gEscape, 1.2, -2.2, 0);
+    reparentCast('jade', gEscape, -7.4, -2.2, 0);
+    reparentCast('caleb', gEscape, -5.0, -2.2, 0);
     // The militant van pulls off the bus and away down the road, drifting.
     if (militantVan && vanChase.phase === 'rammed') {
       vanChase.phase = 'pullback'; vanChase.t = 0;
@@ -1209,16 +1594,33 @@ function escapeStep(from) {
       { who: 'Jade Morales', text: 'You got a better idea?' }
     ], () => { startEscapeAction(); }); // the escape becomes an action run, not just clicks
   } else if (state.escapeStep === 1) {
+    // The rooftop is reached by climbing the ladder, rung by rung, not
+    // by a jump. Clicking the rooftop from far away does not teleport:
+    // run to the ladder first. The climb completion calls back with
+    // done=true.
+    if (!done) {
+      if (!startClimb()) { toast('Run to the ladder first.'); return; }
+      return;
+    }
     state.escapeStep = 2;
-    camY = 3.4; camera.position.set(-4, 3.4, -4); setPlayerPos(-4, -4); // keep the teleport: beginPlayerFrame snaps the camera back to the stored position every frame
-    if (rooftopHit) rooftopHit.visible = false; // the player teleports inside this hitbox: left visible it swallows every later click, including the fire-escape click
+    camY = 3.4; setPlayerPos(-4, -4); // the player is already on the rooftop: sync only, no camera teleport
+    if (rooftopHit) rooftopHit.visible = false; // the player stands on the rooftop now: left visible it swallows every later click, including the fire-escape click
     showDialogue([
       { who: 'System', text: 'Across the rooftop, past the AC units, the city spread out below. The leader stops at the edge. Below: a fire escape leading to an alley. A black SUV waits.' },
       { who: 'Leader', text: 'Down. Now.' }
     ], () => toast('Click the fire escape stairs to climb down.'));
   } else if (state.escapeStep === 2) {
+    // The SUV is reached by walking down the fire escape, step by step,
+    // then running to it, not by a jump. Clicking the fire escape starts
+    // the descent; clicking the SUV only works when the player is
+    // actually standing by it.
+    if (from === 'fireEscape' && !done) {
+      if (!startDescent()) { toast('Run to the fire escape first.'); return; }
+      return;
+    }
+    if (dist2D(camera.position.x, camera.position.z, 6.3, -1) > 1.5) { toast('Run to the SUV first.'); return; }
     state.escapeStep = 3;
-    camY = 1.9; camera.position.set(5.5, 1.9, 2); setPlayerPos(5.5, 2); // keep the teleport: beginPlayerFrame snaps the camera back to the stored position every frame
+    camY = 1.9; setPlayerPos(6.3, 2); // the player is already at the SUV: sync only, no camera teleport
     showDialogue([
       { who: 'System', text: 'Down the fire escape, into the alley. The SUV doors open. You pile in. The SUV peels out.' },
       { who: 'Caleb Bishop', text: 'No! But I would like to go on record saying this is insane!' },
@@ -1246,7 +1648,7 @@ function buildEscapeAction() {
     escapeMarkers.fire = makeActionMarker('FIRE ESCAPE', '#ffd166');
     if (escapeMarkers.fire) { escapeMarkers.fire.position.set(1.5, 3.8, -2); escapeMarkers.fire.visible = false; gEscape.add(escapeMarkers.fire); }
     escapeMarkers.suv = makeActionMarker('SUV', '#7ac74f');
-    if (escapeMarkers.suv) { escapeMarkers.suv.position.set(5.5, 1.8, -1); escapeMarkers.suv.visible = false; gEscape.add(escapeMarkers.suv); }
+    if (escapeMarkers.suv) { escapeMarkers.suv.position.set(6.3, 1.8, -1); escapeMarkers.suv.visible = false; gEscape.add(escapeMarkers.suv); }
     const barrierWood = woodTex(1, 1, '#4a3620', '#2e2010');
     for (const z of [-2, -3.5, -0.5]) {
       const b = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.7, 0.7), new THREE.MeshStandardMaterial({ map: barrierWood, roughness: 0.9 }));
@@ -1286,16 +1688,139 @@ function endEscapeAction() {
     if (escapeBeam) escapeBeam.visible = false;
   } catch (e) { /* ignore */ }
 }
-function escapeClimb(label, sub, done) {
-  // A hold-SPACE climb. While it runs the action pauses (no hits).
-  escapeClimbing = true;
-  try {
-    const ok = runHoldQTE({
-      label, sub, holdMs: 1200, windowMs: 8000,
-      onDone: (ok) => { escapeClimbing = false; done(ok); }
-    });
-    if (!ok) { escapeClimbing = false; done(true); }
-  } catch (e) { escapeClimbing = false; done(true); }
+// ---------- Visible climb and descent: ladder up, fire escape down ----------
+// The ladder and the fire escape are climbed and walked, rung by rung
+// and step by step, never teleported. The climb is hold-to-climb: hold
+// C, right-click, or the CLIMB button to climb, release to pause (the
+// progress drains slowly). The descent plays through once started.
+// The avatar's hands and feet move rung by rung from the Ara rig, and
+// the sneakers are re-seated on the feet after each pose change.
+let a3Climb = null; // { k } climb progress 0..1, null when not climbing
+let a3Descent = null; // { t } descent time 0..2.5, null when not descending
+let a3ClimbHolding = false; // C key, right-click or CLIMB button held
+let a3ClimbBones = null; // cached avatar bones for the climb pose
+function a3ClimbBonesGet() {
+  if (a3ClimbBones) return a3ClimbBones;
+  const rig = getAvatar();
+  if (!rig) return null;
+  const m = {};
+  rig.traverse(o => { if (o.name) m[o.name] = o; });
+  a3ClimbBones = m;
+  return m;
+}
+function a3ClimbPose(rung) {
+  // The climb pose on top of the mixer's Idle pose: the reaching arm up
+  // to the next rung, the stepping leg (opposite side) up to the next
+  // rung, the other arm and leg braced. The side alternates per rung,
+  // so the climb reads as hand over hand, foot over foot. Deltas follow
+  // the sit-pose convention (player.js riggedSitPose): rotations about
+  // each bone's local X axis, in degrees, applied on top of the current
+  // quaternion (the mixer re-sets the bones every frame, so nothing
+  // accumulates).
+  const bones = a3ClimbBonesGet();
+  if (!bones) return;
+  const deg = THREE.MathUtils.degToRad;
+  const delta = (name, d) => {
+    const bone = bones[name];
+    if (!bone) return;
+    const dq = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), deg(d));
+    bone.quaternion.multiply(dq);
+  };
+  const leftReach = rung % 2 === 0;
+  if (leftReach) {
+    delta('ShoulderL', 70); delta('LowerArmL', -30);
+    delta('ShoulderR', 30); delta('LowerArmR', -25);
+    delta('UpperLegR', 60); delta('LowerLegR', -70);
+    delta('UpperLegL', 15); delta('LowerLegL', -20);
+  } else {
+    delta('ShoulderR', 70); delta('LowerArmR', -30);
+    delta('ShoulderL', 30); delta('LowerArmL', -25);
+    delta('UpperLegL', 60); delta('LowerLegL', -70);
+    delta('UpperLegR', 15); delta('LowerLegR', -20);
+  }
+  delta('Torso', 8); delta('Head', -6);
+}
+function a3SeatSneakers() {
+  // Re-seat the sneakers on the feet after a climb pose, using the same
+  // math as player.js updateSneakers. The bind constants are copied
+  // here because avatarSneakers is private to player.js.
+  const rig = getAvatar();
+  if (!rig) return;
+  const bind = {
+    FootL: { bone: [0.205, 0.016, -0.180], pos: [0.207, 0.12, -0.129], group: 'sneakerL' },
+    FootR: { bone: [-0.108, 0.016, -0.180], pos: [-0.110, 0.12, -0.129], group: 'sneakerR' },
+  };
+  const v = new THREE.Vector3();
+  const bones = a3ClimbBonesGet();
+  for (const name of ['FootL', 'FootR']) {
+    const b = bind[name];
+    const bone = bones ? bones[name] : null;
+    let grp = null;
+    rig.traverse(o => { if (o.name === b.group) grp = o; });
+    if (!bone || !grp) continue;
+    bone.getWorldPosition(v);
+    rig.worldToLocal(v);
+    grp.position.set(
+      b.pos[0] + (v.x - b.bone[0]),
+      b.pos[1] + (v.y - b.bone[1]) * 0.75,
+      b.pos[2] + (v.z - b.bone[2])
+    );
+  }
+}
+// The climb path by progress k (0..1): walk to the ladder base, climb
+// rung by rung, step onto the rooftop. Returns { x, y, z, rung }.
+function a3ClimbPath(k) {
+  if (k < 0.15) {
+    const t = k / 0.15;
+    return { x: -4, y: 0, z: -2 + t * 1.4, rung: 0 };
+  }
+  if (k < 0.85) {
+    const u = (k - 0.15) / 0.7;
+    const rung = Math.min(8, Math.floor(u * 9));
+    const y = rung * (2.8 / 9);
+    return { x: -4, y, z: -0.6 - (y / 2.8) * 1.4, rung };
+  }
+  const t = (k - 0.85) / 0.15;
+  return { x: -4, y: 2.49 + t * 0.31, z: -2 - t * 2, rung: 8 };
+}
+// The descent path by time t (0..2.5 s): walk to the stair top, walk
+// down the five steps, step to the stair foot. Returns { x, y, z }.
+function a3DescentPath(t) {
+  if (t < 0.375) {
+    const u = t / 0.375;
+    return { x: 1.5, y: 2.8, z: -2 - u * 0.5 };
+  }
+  if (t < 2.125) {
+    const u = (t - 0.375) / 1.75;
+    const step = Math.min(4, Math.floor(u * 5));
+    const y = 2.64 - step * 0.5;
+    return { x: 1.5, y, z: -2.5 + step * 0.9 + (u * 5 - step) * 0.9 };
+  }
+  const u = (t - 2.125) / 0.375;
+  return { x: 1.5, y: 0.64 * (1 - u), z: 1.1 + u * 0.4 };
+}
+function a3AtLadderTrigger() {
+  return state.chapter === 3 && state.escapeStep === 1 && escapePhase === 1 && dist2D(camera.position.x, camera.position.z, -4, -2) < 1.3;
+}
+function a3AtFireTrigger() {
+  return state.chapter === 3 && state.escapeStep === 2 && escapePhase === 2 && dist2D(camera.position.x, camera.position.z, 1.5, -2) < 1.3;
+}
+function startClimb() {
+  // Start (or resume) the ladder climb. Only from the ladder trigger;
+  // from far away the click fallback toasts instead of teleporting.
+  if (!a3AtLadderTrigger() && !a3Climb) return false;
+  if (!a3Climb) a3Climb = { k: 0 };
+  return true;
+}
+function startDescent() {
+  // Start the fire-escape descent. Only from the fire-escape trigger.
+  if (!a3AtFireTrigger() && !a3Descent) return false;
+  if (!a3Descent) a3Descent = { t: 0 };
+  return true;
+}
+function a3CancelClimbDescent() {
+  a3Climb = null; a3Descent = null; a3ClimbHolding = false;
+  escapeClimbing = false;
 }
 function updateEscapeAction(dt) {
   if (!escapeActionActive || escapeClimbing) return;
@@ -1329,19 +1854,13 @@ function updateEscapeAction(dt) {
       }
       const dist = dist2D(camera.position.x, camera.position.z, -4, -2);
       try { showActionBanner('RUN! Reach the glowing LADDER - ' + Math.max(0, Math.ceil(dist)) + ' m to go. Dodge the barriers.'); } catch (e) { /* ignore */ }
-      if (dist < 1.3) {
-        escapeClimb('CLIMB UP', 'Hold SPACE or press and hold here to climb the ladder to the rooftop.', () => {
-          if (!escapeActionActive) return;
-          camY = 3.4; camera.position.set(-4, 3.4, -4); setPlayerPos(-4, -4); // keep the teleport: beginPlayerFrame snaps the camera back to the stored position every frame
-          if (rooftopHit) rooftopHit.visible = false; // the player teleports inside this hitbox: left visible it swallows every later click, including the fire-escape click
-          escapePhase = 2;
-          if (escapeMarkers.ladder) escapeMarkers.ladder.visible = false;
-          for (const b of escapeBarriers) b.mesh.visible = false;
-          if (escapeMarkers.fire) escapeMarkers.fire.visible = true;
-          if (escapeLight) escapeLight.intensity = 8;
-          if (escapeBeam) escapeBeam.visible = true;
-          escapeStep('rooftop');
-        });
+      if (dist < 1.3 && !a3Climb) {
+        // At the ladder: hold C, right-click, or hold the CLIMB button
+        // to climb, rung by rung. The climb completion (in the animate
+        // loop) calls escapeStep('rooftop', true); the sync block above
+        // then moves the action to phase 2.
+        try { showActionBanner('At the ladder - hold C, right-click, or hold CLIMB to climb up.'); } catch (e) { /* ignore */ }
+        a3ShowClimbBtn(true);
       }
     } else if (escapePhase === 2) {
       // Searchlight sweeps the rooftop; standing in the beam costs 5 seconds.
@@ -1357,20 +1876,15 @@ function updateEscapeAction(dt) {
       }
       const dist = dist2D(camera.position.x, camera.position.z, 1.5, -2);
       try { showActionBanner('Across the rooftop - stay out of the searchlight, reach the FIRE ESCAPE - ' + Math.max(0, Math.ceil(dist)) + ' m.'); } catch (e) { /* ignore */ }
-      if (dist < 1.3) {
-        escapeClimb('CLIMB DOWN', 'Hold SPACE or press and hold here to climb down the fire escape.', () => {
-          if (!escapeActionActive) return;
-          camY = 1.9; camera.position.set(5.5, 1.9, 2); setPlayerPos(5.5, 2); // keep the teleport: beginPlayerFrame snaps the camera back to the stored position every frame
-          escapePhase = 3;
-          if (escapeMarkers.fire) escapeMarkers.fire.visible = false;
-          if (escapeLight) escapeLight.intensity = 0;
-          if (escapeBeam) escapeBeam.visible = false;
-          if (escapeMarkers.suv) escapeMarkers.suv.visible = true;
-          showActionBanner('RUN! Get to the SUV - climb in and go.');
-        });
+      if (dist < 1.3 && !a3Descent) {
+        // At the fire escape: press C, right-click, or tap the fire
+        // escape to walk down, step by step. The descent completion (in
+        // the animate loop) moves the action to phase 3.
+        try { showActionBanner('At the fire escape - press C, right-click, or tap the fire escape to walk down.'); } catch (e) { /* ignore */ }
+        a3ShowClimbBtn(true);
       }
     } else if (escapePhase === 3) {
-      const dist = dist2D(camera.position.x, camera.position.z, 5.5, -1);
+      const dist = dist2D(camera.position.x, camera.position.z, 6.3, -1);
       try { showActionBanner('RUN! Get to the SUV - ' + Math.max(0, Math.ceil(dist)) + ' m to go.'); } catch (e) { /* ignore */ }
       if (dist < 1.5) {
         endEscapeAction();
@@ -1400,7 +1914,12 @@ function buildSafe() {
   for (const [cx, cz] of [[-6, 2], [-5, 3.2], [5, 3]]) box(gSafe, 1.2, 1.0, 1.2, 0x5a4632, cx, 0.5, cz, null, { map: crateWood, roughness: 0.95 });
   // The cot: lighter olive canvas, so it reads against the dark concrete
   // floor instead of vanishing into it. Same position and size as before.
-  box(gSafe, 1.8, 0.4, 0.7, 0x3a4a3a, -6, 0.25, -1, null, { map: fabricTex(2, 1, '#6a7a58'), roughness: 0.95 });
+  // The cot runs north-south along the west wall now (long axis z), so
+  // the player can lie flat on it head to the north, the same lie pose
+  // as the beds: feet at the south end, head on the pillow at the north
+  // end. It was long in x, which left the lying body hanging off both
+  // sides of the mattress.
+  box(gSafe, 0.7, 0.4, 1.8, 0x3a4a3a, -6, 0.25, -1, null, { map: fabricTex(2, 1, '#6a7a58'), roughness: 0.95 });
   const files = box(gSafe, 0.5, 0.25, 0.35, 0xd8c98a, -5, 1.15, 3.2, 'files', { roughness: 0.85 });
   files.rotation.y = 0.4;
   hitBox(gSafe, 1.2, 1.0, 1.2, -5, 1.1, 3.2, 'files');
@@ -1410,9 +1929,16 @@ function buildSafe() {
   const board = makeWallBoard('SAFEHOUSE - LONG ISLAND CITY', '', 5, 1.25); board.name = 'wallBoard_Safehouse';
   board.position.set(0.4, 3.6, -4.72); gSafe.add(board);
   blobShadow(gSafe, -2.5, -2, 0.9, 0.9, 0.55);
+  // The safehouse is solid: the three crates and the cot block the
+  // player, so he cannot walk through them to the evidence map. The
+  // files sit on top of a crate, so the crate box covers them.
+  addBoxCollider(ch4Colliders, -6.6, 1.4, -5.4, 2.6); // crate at (-6, 2)
+  addBoxCollider(ch4Colliders, -5.6, 2.6, -4.4, 3.8); // crate at (-5, 3.2)
+  addBoxCollider(ch4Colliders, 4.4, 2.4, 5.6, 3.6); // crate at (5, 3)
+  addBoxCollider(ch4Colliders, -6.35, -1.9, -5.65, -0.1); // cot, long axis z
 }
 function startChapter4() {
-  state.chapter = 4; resetView(); hideToast();
+  state.chapter = 4; resetView(); hideToast(); try { a3ApplyClock(true); } catch (e) { /* clock is best effort */ }
   for (const [n, g] of Object.entries(GROUPS)) g.visible = (parseInt(n, 10) === 4);
   reparentCast('jade', gSafe, -1.2, 3.5, Math.PI);
   reparentCast('caleb', gSafe, 1.2, 3.5, Math.PI);
@@ -1472,18 +1998,12 @@ function buildPress() {
   // identical near-black tapered cylinders with tan sphere heads, and
   // in play it read as a row of bollards in front of the steel bar.
   box(gPress, 10, 0.9, 0.3, 0x8a8a8a, 0, 0.45, 4.5, null, { map: steelTex(4, 1, '#9aa0a6'), roughness: 0.45, metalness: 0.3 });
-  const pressShirts = ['#2a3a55', '#3a3a3a', '#4a3528', '#2a4030', '#4a2a30', '#35424a', '#24344d'];
-  const pressSkins = ['#2e1a0e', '#5a3a22', '#8a5a3a', '#a06a42', '#e8c8a8'];
-  for (let i = 0; i < 7; i++) {
-    const hgt = 1.0 + (i % 3) * 0.08;
-    const shirt = pressShirts[i % pressShirts.length];
-    const p = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.28, hgt, 8), stdMat({ color: shirt, roughness: 0.9 }));
-    p.position.set(-4.5 + i * 1.5, hgt / 2, 5.2); gPress.add(p);
-    const sh = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.16, 0.3), stdMat({ color: shirt, roughness: 0.9 }));
-    sh.position.set(-4.5 + i * 1.5, hgt - 0.08, 5.2); gPress.add(sh);
-    const h = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 10), stdMat({ color: pressSkins[i % pressSkins.length], roughness: 0.8 }));
-    h.position.set(-4.5 + i * 1.5, hgt + 0.12, 5.2); gPress.add(h);
-  }
+  // The press corps is built by buildPressCorps: seven realistic Ara
+  // reporters behind the barrier, facing the podium. The old version
+  // was seven identical near-black tapered cylinders with tan sphere
+  // heads, and in play it read as a row of bollards in front of the
+  // steel bar.
+  buildPressCorps();
   // The press conference name as a backdrop board on two posts behind
   // the podium: there is no wall in this room, and a press backdrop
   // is what the name is. Double-sided, so the crowd reads it too.
@@ -1492,7 +2012,7 @@ function buildPress() {
   blobShadow(gPress, 0, -2, 1.2, 1.0, 0.5);
 }
 function startChapter5() {
-  state.chapter = 5; resetView(); hideToast();
+  state.chapter = 5; resetView(); hideToast(); try { a3ApplyClock(true); } catch (e) { /* clock is best effort */ }
   for (const [n, g] of Object.entries(GROUPS)) g.visible = (parseInt(n, 10) === 5);
   reparentCast('jade', gPress, -1.2, 1.5, 0);
   reparentCast('caleb', gPress, 1.2, 1.5, 0);
@@ -1586,8 +2106,10 @@ function buildBridge() {
   // 92%-black end card together left the bridge nearly invisible.
   const sky = new THREE.Mesh(new THREE.PlaneGeometry(160, 50), new THREE.MeshBasicMaterial({ color: 0x5a3a4d }));
   sky.position.set(0, 18, -55); gBridge.add(sky);
+  a3BridgeSky = sky;
   const sunGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: GLOW_TEX, color: 0xffb36a, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false }));
   sunGlow.scale.set(26, 12, 1); sunGlow.position.set(0, 4, -50); gBridge.add(sunGlow);
+  a3BridgeGlow = sunGlow;
   // Bridge deck + railings.
   box(gBridge, 4, 0.5, 30, 0x3a3f42, 0, -0.25, -2, null, { map: asphaltTex(1, 10, '#45484d'), roughness: 0.95 });
   const deckRailSteel = steelTex(1, 8);
@@ -1690,18 +2212,16 @@ function startChapter6() {
   for (const [n, g] of Object.entries(GROUPS)) g.visible = (parseInt(n, 10) === 6);
   reparentCast('jade', gBridge, -0.8, 4, Math.PI);
   reparentCast('caleb', gBridge, 0.8, 4, Math.PI);
-  // Dawn light: warm sun, soft sky. Brightened so the bridge, the deck
-  // and the train actually read: the old levels (sun 1.4, ambient 0.55,
-  // fog 0.008, background 0x2a1a2a) left the scene nearly black behind
-  // the end card on the user's phone. Still dawn, not noon: warm tones,
-  // soft shadows, the low sun glow stays.
-  sun.intensity = 2.3; sun.color.set(0xffd9a0); ambient.intensity = 0.85; hemi.intensity = 0.75;
-  scene.background = new THREE.Color(0x4a3040); scene.fog.density = 0.005;
+  // The bridge follows the live New York clock now, like the escape
+  // street: no longer a fixed dawn. The board still says DAWN, but the
+  // light is whatever hour it is in New York. The dawn sky plane and
+  // sun glow only show at dusk and night (see a3SetOutdoorMode).
+  try { a3ApplyClock(true); } catch (e) { /* clock is best effort */ }
   setObjectives(0); updateHUD();
   setAmbient('dawn'); // soft wind and birds at dawn on the bridge
   setTension(0.15);
   document.getElementById('timerLabel').textContent = 'One month later';
-  document.getElementById('timerVal').textContent = 'dawn';
+  document.getElementById('timerVal').textContent = (a3CurrentMode || 'dawn').toUpperCase();
   document.getElementById('timerBar').style.width = '100%';
   showDialogue([
     { who: 'Jade Morales', text: state.finalChoice === 'quick'
@@ -1860,24 +2380,29 @@ window.__ls3.interact = interact;
 const chapterTargets = {};
 
 // ---------- Wall colliders (see player.js) ----------
-// Only three Act III obstacles sit inside the walkable bounds and are
-// solid enough to block the player: the terminal desk in the Ch 1 control
-// room, the police bus in the Ch 3 escape street and the podium in the
-// Ch 5 press hall. Everything else is either beyond the view bounds (the
-// Ch 1/2/4 back walls, the Ch 6 parapets), a click target the player must
-// reach (the SUV, whose arrival trigger is a 1.5 m radius around its
-// centre, and the fire escape), or a low rail the player steps over (the
-// press crowd barrier, and the Ch 3 militant van, which drives away). The
-// bus rear doorway is the one real doorway in Act III: it has a plug
-// collider while the doors are shut, removed when they swing open.
+// Act III obstacles: the terminal desk in the Ch 1 control room, the
+// courtroom pews, witness stand, defendant and counsel tables and the
+// judge's bench platform in Ch 2, the police bus, the militant van, the
+// police car and the SUV in the Ch 3 escape street, the safehouse crates
+// and cot in Ch 4, and the podium in the Ch 5 press hall. Everything
+// else is either beyond the view bounds (the Ch 1/4 back walls, the Ch 6
+// parapets), a click target the player must reach (the fire escape, whose
+// arrival trigger is a 1.3 m radius), or a low rail the player steps over
+// (the press crowd barrier). The bus rear doorway is the one real doorway
+// in Act III: it has a plug collider while the doors are shut, removed
+// when they swing open.
 let ch1Colliders = [];
+let ch2Colliders = []; // courtroom: pews, witness stand, tables, bench platform
 let ch3Colliders = [];
+let ch4Colliders = []; // safehouse: crates, cot, files stack
 let ch5Colliders = [];
 let ch6Colliders = []; // the distant train track corridor: the player is
 // bounded to the deck, so he can never reach it, but the train is solid
 // in the collision system like every other vehicle.
 function act3Colliders() {
   if (state.chapter === 1) return ch1Colliders;
+  if (state.chapter === 2) return ch2Colliders;
+  if (state.chapter === 4) return ch4Colliders;
   if (state.chapter === 3) {
     // On the rooftop the player is above the street: the street-level
     // van must not block him up there, so its live box is only included
@@ -1895,6 +2420,79 @@ document.getElementById('cinemaBtn').onclick = () => {
   document.getElementById('letterboxTop').classList.toggle('hidden');
   document.getElementById('letterboxBottom').classList.toggle('hidden');
 };
+// ---------- Courtroom pews and safehouse cot: sit and lie down ----------
+// The sit gate is measured from the player's ground position, not the
+// camera (the same fix as the train seats). The two back-row pews are
+// sittable; the front rows hold the gallery. The cot is for lying flat
+// on top of the mattress, shoes off (setAvatarPose('lie') hides them).
+let courtSeated = null; // { x, z } of the pew being sat on, or null
+let cotLying = false;
+const A3_COURT_SEATS = [
+  { x: -3.5, z: 5 },
+  { x: 3.5, z: 5 },
+];
+function nearestCourtSeat() {
+  if (state.chapter !== 2 || courtSeated) return null;
+  let best = null, bestD = 1.5;
+  const p = getPlayerPos();
+  for (const s of A3_COURT_SEATS) {
+    const d = dist2D(p.x, p.z, s.x, s.z);
+    if (d < bestD) { bestD = d; best = s; }
+  }
+  return best;
+}
+function a3NearCot() {
+  return state.chapter === 4 && !cotLying && !courtSeated && dist2D(camera.position.x, camera.position.z, -6, -1) < 1.5;
+}
+function a3ToggleSeat() {
+  if (!actActive) return;
+  if (courtSeated || cotLying) { a3StandUpSeat(); return; }
+  const seat = nearestCourtSeat();
+  if (seat) {
+    courtSeated = seat;
+    try { setPlayerPos(seat.x, seat.z); } catch (e) { /* ignore */ }
+    toast('You sit down. Press E to stand up.');
+    return;
+  }
+  if (a3NearCot()) {
+    cotLying = true;
+    try { setPlayerPos(-6, -1); } catch (e) { /* ignore */ }
+    toast('You lie down on the cot. Press E to get up.');
+    return;
+  }
+}
+function a3StandUpSeat() {
+  if (!courtSeated && !cotLying) return;
+  courtSeated = null; cotLying = false;
+  try {
+    const a = getAvatar();
+    setAvatarPose('stand');
+    detachAvatar();
+  } catch (e) { /* ignore */ }
+  toast('You stand up.');
+}
+let a3SeatBtn = null;
+function a3SeatBtnGet() {
+  if (a3SeatBtn) return a3SeatBtn;
+  const b = document.createElement('button');
+  b.id = 'a3SeatBtn'; b.type = 'button'; b.textContent = 'Sit down';
+  b.style.cssText = 'position:fixed;right:16px;bottom:170px;z-index:40;display:none;background:#ffd166;color:#111;border:0;border-radius:10px;padding:14px 20px;font-size:17px;font-weight:700;cursor:pointer;box-shadow:0 2px 10px rgba(0,0,0,0.4);';
+  b.addEventListener('click', () => { a3ToggleSeat(); });
+  document.body.appendChild(b);
+  a3SeatBtn = b;
+  return b;
+}
+function a3UpdateSeatBtn() {
+  const b = a3SeatBtnGet();
+  if (courtSeated || cotLying) { b.textContent = 'Stand up'; b.style.display = ''; return; }
+  if (nearestCourtSeat()) { b.textContent = 'Sit down'; b.style.display = ''; return; }
+  if (a3NearCot()) { b.textContent = 'Lie down'; b.style.display = ''; return; }
+  b.style.display = 'none';
+}
+// The climb/descent path for this frame, set by the climb tick and
+// read by applyPlayerPresence below (same frame, same function).
+let a3PathPos = null, a3PathGroundY = 0, a3PathEyeY = 1.7, a3PathMoving = false, a3PathRung = 0;
+let a3LastClockCheck = 0; // last time the NY clock was re-checked
 function animate() {
   if (!actActive) return;
   actRaf = requestAnimationFrame(animate);
@@ -1904,6 +2502,34 @@ function animate() {
   const t = Date.now() / 1000;
   const dt = animate.lastT === undefined ? 0.016 : Math.min(0.1, t - animate.lastT);
   animate.lastT = t;
+  // Sitting on a courtroom pew or lying on the safehouse cot: the avatar
+  // stays on the seat or the cot, and the camera watches from in front
+  // (pew) or the bedside (cot), so the player sees himself. Movement is
+  // paused; E (or R) is the way out. applyPlayerPresence is skipped
+  // here: it would force the pose back to stand.
+  try { a3UpdateSeatBtn(); } catch (e) { /* seat button is best effort */ }
+  if ((courtSeated || cotLying) && !bridgeShot.active) {
+    try {
+      const a = getAvatar();
+      if (a.parent !== scene) { try { scene.add(a); } catch (e) { /* ignore */ } }
+      a.visible = true;
+      if (courtSeated) {
+        setAvatarPose('sit');
+        a.position.set(courtSeated.x, 0.55, courtSeated.z);
+        a.rotation.set(0, Math.PI, 0); // face the judge (north)
+        camera.position.set(courtSeated.x, 0.55 + 1.5, courtSeated.z - 1.2);
+        camera.lookAt(courtSeated.x, 0.55 + 0.85, courtSeated.z);
+      } else {
+        setAvatarPose('lie');
+        a.position.set(-6, 0.45, -0.1); // feet at the south end of the cot
+        a.rotation.set(-Math.PI / 2, 0, 0); // head points north, onto the pillow
+        camera.position.set(-6 + 2.2, 1.6, -1 + 2.6);
+        camera.lookAt(-6, 0.75, -1 - 0.6);
+      }
+    } catch (e) { /* avatar is optional */ }
+    renderer.render(scene, camera);
+    return;
+  }
   // Bridge exterior shot: after the train has run a while, cut to a
   // trackside shot of the full train body moving on its track, hold a few
   // seconds, then return to the deck.
@@ -1926,13 +2552,54 @@ function animate() {
     // put it back on the player before moving, or movement starts from
     // the wrong place.
     beginPlayerFrame(camera, camY);
+    // Visible climb and descent: while the player climbs the ladder or
+    // walks down the fire escape, the path drives the position (no WASD
+    // movement, no teleport), and the avatar pose follows the rungs and
+    // the steps. The climb advances only while held (C, right-click or
+    // the CLIMB button); release and it slides back down. The descent
+    // plays through once started.
+    a3PathPos = null; a3PathGroundY = 0; a3PathEyeY = camY; a3PathMoving = false; a3PathRung = 0;
+    if (a3Climb) {
+      escapeClimbing = true;
+      if (a3ClimbHolding) a3Climb.k = Math.min(1, a3Climb.k + dt / 3.2);
+      else a3Climb.k = Math.max(0, a3Climb.k - dt / 6.4);
+      a3PathPos = a3ClimbPath(a3Climb.k);
+      a3PathGroundY = a3PathPos.y; a3PathEyeY = a3PathPos.y + camY; a3PathRung = a3PathPos.rung;
+      camera.position.x = a3PathPos.x; camera.position.z = a3PathPos.z;
+      if (a3Climb.k >= 1) {
+        a3Climb = null; escapeClimbing = false;
+        a3HideClimbBtn();
+        escapeStep('rooftop', true);
+      } else if (a3Climb.k <= 0 && !a3ClimbHolding) {
+        a3Climb = null; escapeClimbing = false;
+        a3HideClimbBtn();
+      }
+    } else if (a3Descent) {
+      a3Descent.t += dt;
+      a3PathPos = a3DescentPath(a3Descent.t);
+      a3PathGroundY = a3PathPos.y; a3PathEyeY = a3PathPos.y + camY; a3PathMoving = true;
+      camera.position.x = a3PathPos.x; camera.position.z = a3PathPos.z;
+      if (a3Descent.t >= 2.5) {
+        a3Descent = null;
+        a3HideClimbBtn();
+        setPlayerPos(1.5, 1.5);
+        if (escapeActionActive && escapePhase === 2) {
+          escapePhase = 3;
+          if (escapeMarkers.fire) escapeMarkers.fire.visible = false;
+          if (escapeLight) escapeLight.intensity = 0;
+          if (escapeBeam) escapeBeam.visible = false;
+          if (escapeMarkers.suv) escapeMarkers.suv.visible = true;
+          showActionBanner('RUN! Get to the SUV - climb in and go.');
+        }
+      }
+    }
     // Speed per second, not per frame: a fixed step per frame made
     // walking speed depend on the frame rate (3 m/s at 60 fps, 0.5 m/s
     // at 10 fps), so on a slow device the player crawls. dt is seconds,
     // so the 60 fps step (0.05) scales by dt * 60.
     const sp = 0.05 * dt * 60;
-    const mv = moveDelta(keys, state.yaw, sp);
-    const resolved = resolveMove(camera.position.x, camera.position.z, mv.dx, mv.dz, act3Colliders());
+    const mv = a3PathPos ? { dx: 0, dz: 0 } : moveDelta(keys, state.yaw, sp);
+    const resolved = a3PathPos ? { x: camera.position.x, z: camera.position.z } : resolveMove(camera.position.x, camera.position.z, mv.dx, mv.dz, act3Colliders());
     camera.position.x = resolved.x; camera.position.z = resolved.z;
     camera.position.x = Math.max(camBounds.x[0], Math.min(camBounds.x[1], camera.position.x));
     camera.position.z = Math.max(camBounds.z[0], Math.min(camBounds.z[1], camera.position.z));
@@ -1944,7 +2611,7 @@ function animate() {
     // trigger (1.5,-2) stays reachable: the clamped corner (0.65,-2.35)
     // is 0.92 m away, inside the 1.3 m trigger radius. Gated on camY
     // too, so Reset view (camY 2.4) still puts the player on the street.
-    if (escapePhase === 2 && camY > 3) {
+    if (escapePhase === 2 && camY > 3 && !a3Descent) {
       camera.position.x = Math.max(-8.65, Math.min(0.65, camera.position.x));
       camera.position.z = Math.max(-9.65, Math.min(-2.35, camera.position.z));
     }
@@ -1956,7 +2623,7 @@ function animate() {
   }
   // The bus rear doors swing open when the player walks up to them
   // (chapter 3, before the escape starts), so he can step inside.
-  if (state.chapter === 3 && state.escapeStep === 0 && !busDoorsOpen && dist2D(camera.position.x, camera.position.z, 0, -1) < 1.8) openBusDoors();
+  if (state.chapter === 3 && state.escapeStep === 0 && !busDoorsOpen && dist2D(camera.position.x, camera.position.z, -6.2, -1) < 1.8) openBusDoors();
   // Press-conference camera flashes.
   for (const fl of flashSprites) {
     if (state.chapter === 5 && Math.random() > 0.97) {
@@ -1975,7 +2642,7 @@ function animate() {
   // The single bus light is on only while the player is inside the
   // bus, and it flickers - the holding-area light Jade describes.
   if (state.chapter === 3 && busLight && busLightMesh) {
-    const inBus = camera.position.x > -1.3 && camera.position.x < 1.3 && camera.position.z > -1 && camera.position.z < 5;
+    const inBus = camera.position.x > -7.5 && camera.position.x < -4.9 && camera.position.z > -1 && camera.position.z < 5;
     busLight.visible = inBus;
     if (inBus) {
       const dip = Math.random() < 0.06 ? 0.25 : 1;
@@ -2021,6 +2688,17 @@ function animate() {
   if (escapeActionActive) { tension = 0.95; hb = 125; }
   setTension(tension);
   soundTick(dt, { moving, heartbeatBpm: hb });
+  // Escape-street pedestrians: walk the sidewalks, avoid the
+  // furniture, and keep out of each other. Only in chapter 3.
+  if (state.chapter === 3 && escapePedestrians.length) {
+    try {
+      for (const p of escapePedestrians) updatePedestrian(p, dt, t);
+      separateCrowd(escapePedestrians);
+    } catch (e) { /* pedestrians are best effort */ }
+  }
+  // The New York clock: re-check every 30 s, so the escape and the
+  // bridge follow the live time in New York.
+  try { if (t - (a3LastClockCheck || 0) > 30) { a3LastClockCheck = t; a3ApplyClock(); } } catch (e) { /* clock is best effort */ }
   updateEscapeAction(dt); // the escape action sequence, no-op when inactive
   // Third-person: show the player avatar and put the camera behind it.
   // Skipped during the bridge exterior shot, which has its own camera.
@@ -2032,8 +2710,20 @@ function animate() {
     // through the roof. Raised floors: on the rooftop (phase 2) the
     // slab top is 2.8, so the avatar stands on it instead of at y 0
     // under the slab.
-    const inBus = state.chapter === 3 && escapePhase !== 2 && camera.position.x > -1.3 && camera.position.x < 1.3 && camera.position.z > -1 && camera.position.z < 5;
-    applyPlayerPresence({ scene, camera, x: camera.position.x, z: camera.position.z, yaw: state.yaw, pitch: state.pitch, moving, moveDx: mv2.dx, moveDz: mv2.dz, dt, t, eyeY: inBus ? 1.6 : camY, groundY: (state.chapter === 3 && escapePhase === 2) ? 2.8 : 0, camBounds: inBus ? { x: [-1.0, 1.0], z: [-0.7, 4.7] } : undefined, camDist: inBus ? 2.0 : undefined });
+    const inBus = state.chapter === 3 && escapePhase !== 2 && camera.position.x > -7.5 && camera.position.x < -4.9 && camera.position.z > -1 && camera.position.z < 5;
+    // During a climb or a descent the avatar's feet follow the path
+    // height, not the street or the rooftop slab, and the camera follows
+    // the avatar up and down. The climb holds the Idle clip (moving
+    // false) with the climb pose on top; the descent walks (moving
+    // true) facing south down the steps.
+    applyPlayerPresence({ scene, camera, x: camera.position.x, z: camera.position.z, yaw: state.yaw, pitch: state.pitch, moving: a3PathPos ? a3PathMoving : moving, moveDx: a3PathPos ? (a3PathMoving ? 0 : mv2.dx) : mv2.dx, moveDz: a3PathPos ? (a3PathMoving ? 1 : mv2.dz) : mv2.dz, dt, t, eyeY: a3PathPos ? a3PathEyeY : (inBus ? 1.6 : camY), groundY: a3PathPos ? a3PathGroundY : ((state.chapter === 3 && escapePhase === 2) ? 2.8 : 0), camBounds: inBus ? { x: [-7.2, -5.2], z: [-0.7, 4.7] } : undefined, camDist: inBus ? 2.0 : undefined });
+    if (a3PathPos) {
+      const rig = getAvatar();
+      if (rig) {
+        if (a3Climb) { rig.rotation.y = Math.PI; a3ClimbPose(a3PathRung); a3SeatSneakers(); }
+        else if (a3Descent) { rig.rotation.y = 0; }
+      }
+    }
   }
   renderer.render(scene, camera);
 }
