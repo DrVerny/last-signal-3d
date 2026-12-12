@@ -665,12 +665,13 @@ function addDurag(group) {
 }
 // ---------- Ara civilians: the courtroom gallery, the witness, Derrick, Owen ----------
 // Civilians start as Caleb clones (so the scene is never empty) and are
-// swapped for realistic Ara people when the crowd models load. The role
-// figures (judge, lawyers, officer, leader, militants, AG, MTA) stay
-// clones: their suits and uniforms cannot be recoloured onto an Ara
-// outfit, whose clothes are baked photo textures. The swap keeps the
-// name, the spot and the facing, so the click toasts and the gestures
-// keep working.
+// swapped for realistic Ara people when the crowd models load. The
+// court officer swaps to the realistic Ara police model, generated
+// already in navy uniform with cap and badge. The other role figures
+// (judge, lawyers, leader, militants, AG, MTA) stay clones: their
+// suits cannot be recoloured onto an Ara outfit, whose clothes are
+// baked photo textures. The swap keeps the name, the spot and the
+// facing, so the click toasts and the gestures keep working.
 const a3CivilianSpots = [
   { name: 'gallery1', group: 'gCourt', x: -3.5, z: 1, yaw: Math.PI, baseY: -0.35, sex: null },
   { name: 'gallery2', group: 'gCourt', x: 3.5, z: 1, yaw: Math.PI, baseY: -0.35, sex: null },
@@ -679,6 +680,7 @@ const a3CivilianSpots = [
   { name: 'witness', group: 'gCourt', x: -3.2, z: -2.5, yaw: 0, baseY: -0.35, sex: null },
   { name: 'derrick', group: 'gCourt', x: 4.5, z: 2, yaw: -0.5, baseY: 0, sex: 'm' },
   { name: 'owen', group: 'gSafe', x: -2.5, z: -2, yaw: 0.4, baseY: 0, sex: 'm' },
+  { name: 'officer', group: 'gCourt', x: 3.4, z: -3.0, yaw: 0, baseY: 0, sex: null, kind: 'police' },
 ];
 const a3AraDone = {};
 function a3UpgradeCivilians() {
@@ -691,7 +693,7 @@ function a3UpgradeCivilians() {
     const cur = modelGroups[s.name];
     if (!cur || !cur.group) continue;
     let p = null;
-    try { p = makeRiggedPerson({ kind: 'ara', sex: s.sex, x: s.x, z: s.z, heading: s.yaw, idle: true, speed: 0, baseY: s.baseY }); } catch (e) { p = null; }
+    try { p = makeRiggedPerson({ kind: s.kind || 'ara', sex: s.sex, x: s.x, z: s.z, heading: s.yaw, idle: true, speed: 0, baseY: s.baseY }); } catch (e) { p = null; }
     if (!p) continue;
     const old = cur.group;
     const parent = old.parent;
@@ -2399,20 +2401,46 @@ let ch5Colliders = [];
 let ch6Colliders = []; // the distant train track corridor: the player is
 // bounded to the deck, so he can never reach it, but the train is solid
 // in the collision system like every other vehicle.
+// People are solid to the player on foot in every chapter: the
+// chapter's cast (Jade, Caleb, the judge, the lawyers, the officer,
+// the gallery, the militants, Owen, the press corps) and the escape
+// street pedestrians get a small box each, so he cannot walk through
+// anyone. Only the current chapter's people are listed. On the
+// escape rooftop he is above the street people, so their boxes do
+// not apply up there (the same rule the van box follows).
+function act3PersonBoxes() {
+  const chapterGroup = GROUPS[state.chapter];
+  if (!chapterGroup) return [];
+  if (state.chapter === 3 && escapePhase === 2 && camY > 3) return [];
+  const out = [];
+  for (const h of humans) {
+    if (!h || !h.group || h.group.parent !== chapterGroup) continue;
+    const hx = h.group.position.x, hz = h.group.position.z;
+    out.push({ x0: hx - 0.3, z0: hz - 0.3, x1: hx + 0.3, z1: hz + 0.3 });
+  }
+  if (state.chapter === 3) {
+    for (const p of escapePedestrians) {
+      if (!p || !p.group) continue;
+      out.push({ x0: p.x - 0.3, z0: p.z - 0.3, x1: p.x + 0.3, z1: p.z + 0.3 });
+    }
+  }
+  return out;
+}
 function act3Colliders() {
-  if (state.chapter === 1) return ch1Colliders;
-  if (state.chapter === 2) return ch2Colliders;
-  if (state.chapter === 4) return ch4Colliders;
+  const people = act3PersonBoxes();
+  if (state.chapter === 1) return ch1Colliders.concat(people);
+  if (state.chapter === 2) return ch2Colliders.concat(people);
+  if (state.chapter === 4) return ch4Colliders.concat(people);
   if (state.chapter === 3) {
     // On the rooftop the player is above the street: the street-level
     // van must not block him up there, so its live box is only included
     // while he is on the street.
     if (escapePhase === 2 && camY > 3) return ch3Colliders;
-    return ch3Colliders.concat([vanCollider]);
+    return ch3Colliders.concat([vanCollider], people);
   }
-  if (state.chapter === 5) return ch5Colliders;
-  if (state.chapter === 6) return ch6Colliders;
-  return [];
+  if (state.chapter === 5) return ch5Colliders.concat(people);
+  if (state.chapter === 6) return ch6Colliders.concat(people);
+  return people;
 }
 
 // ---------- Animate ----------
@@ -2689,11 +2717,14 @@ function animate() {
   setTension(tension);
   soundTick(dt, { moving, heartbeatBpm: hb });
   // Escape-street pedestrians: walk the sidewalks, avoid the
-  // furniture, and keep out of each other. Only in chapter 3.
+  // furniture, keep out of each other, and step around the player
+  // instead of brushing through him. Only in chapter 3, and only
+  // while he is at street level: on the rooftop he is above them.
   if (state.chapter === 3 && escapePedestrians.length) {
     try {
       for (const p of escapePedestrians) updatePedestrian(p, dt, t);
-      separateCrowd(escapePedestrians);
+      const streetPlayer = (escapePhase === 2 && camY > 3) ? null : getPlayerPos();
+      separateCrowd(escapePedestrians, streetPlayer, dt);
     } catch (e) { /* pedestrians are best effort */ }
   }
   // The New York clock: re-check every 30 s, so the escape and the
