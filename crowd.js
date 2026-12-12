@@ -10,11 +10,14 @@
 // Two model sets: the street crowd are realistic Ara 3D Gen humans
 // (ARA_DEFS, MIT, MakeHuman-based, GLB with animations), six base
 // people - three men and three women, Black and Saxon mixed, everyday
-// clothes - slimmed for phones (see models/ara/README.md). Role people
-// whose clothes must be an exact uniform colour (staff, officers,
-// guards, vendors) and everyone who sits (the symposium audience)
-// stay on the Quaternius rigs (CROWD_DEFS), whose palette can be
-// recoloured to the role colour and whose seated pose is measured.
+// clothes - slimmed for phones (see models/ara/README.md). Uniformed
+// role people (police, substation security guards, navy sailors) are
+// Ara humans generated already wearing the uniform (UNIFORM_DEFS), so
+// the uniform is baked in and never recoloured. Staff and vendors
+// whose clothes must be an exact colour (doctor coat, apron) and
+// everyone who sits (the symposium audience) stay on the Quaternius
+// rigs (CROWD_DEFS), whose palette can be recoloured to the role
+// colour and whose seated pose is measured.
 // Main characters (Jade, Caleb, Nurse, Walter, the player) are
 // untouched. Quaternius models: CC0, see models/rigged/SOURCES.md.
 import * as THREE from 'three';
@@ -68,6 +71,26 @@ const ARA_DEFS = [
   { file: 'models/ara/crowd-f1.glb', sex: 'f', ara: true },
   { file: 'models/ara/crowd-f2.glb', sex: 'f', ara: true },
   { file: 'models/ara/crowd-f3.glb', sex: 'f', ara: true }
+];
+// Uniformed role people, generated already wearing the uniform so the
+// exact colours are baked in (the old reason officers and guards
+// stayed on the blocky Quaternius rigs was that Ara outfits cannot be
+// recoloured; generating the figure in uniform avoids that). Police:
+// Ara "Police Officer (USA)" preset, navy uniform shirt and trousers,
+// cap, gold badge, nameplate and epaulettes, man and woman. Security:
+// Ara "Security Guard" preset, near-black uniform, cap, silver badge,
+// earpiece and boots (no SECURITY lettering, so the guard kit still
+// adds the chest patch). Sailor: white dress uniform with a navy neck
+// scarf and white cap. Same slimming pipeline as the crowd set,
+// measured heights include the cap, all face +Z with feet at y=0.
+// The role tag keeps these out of the street crowd pool: a civilian
+// must never spawn in a police uniform, and an officer must never
+// spawn as a civilian.
+const UNIFORM_DEFS = [
+  { file: 'models/ara/police-m1.glb', sex: 'm', ara: true, role: 'police' },
+  { file: 'models/ara/police-f1.glb', sex: 'f', ara: true, role: 'police' },
+  { file: 'models/ara/security-m1.glb', sex: 'm', ara: true, role: 'security' },
+  { file: 'models/ara/sailor-m1.glb', sex: 'm', ara: true, role: 'sailor' }
 ];
 // Clear 3D facial features for a crowd person, same as the main
 // characters (game.js): the Face texture does not read from the front,
@@ -272,7 +295,8 @@ function addCrowdFingers(group, rigScale, fitScale, skinHex) {
   } catch (e) { /* fingers are cosmetic; never break the crowd */ }
 }
 let crowdModels = null; // [{ scene, animations, height, sex }] (Quaternius)
-let araModels = null; // [{ scene, animations, height, sex, ara: true }] (Ara 3D Gen)
+let araModels = null; // [{ scene, animations, height, sex, ara: true }] (Ara 3D Gen street crowd)
+let uniformModels = null; // [{ scene, animations, height, sex, ara: true, role }] (Ara uniformed role people)
 let crowdReadyFlag = false;
 let crowdWaiters = [];
 const pendingUpgrades = [];
@@ -350,6 +374,9 @@ function loadOne(def) {
       // True for the Ara 3D Gen street crowd, false for the Quaternius
       // role and seated rigs (see the header note).
       ara: !!def.ara,
+      // Uniform role ('police', 'security', 'sailor') for the Ara
+      // uniformed set, undefined for everyone else.
+      role: def.role || null,
       // Head bone scale applied above (0.3 Casual, 0.6 Atlas, 1 Ara):
       // the face features divide their world sizes by headScale x rig
       // scale. Ara people get no procedural face features at all.
@@ -379,10 +406,11 @@ function loadOne(def) {
 // loading is enough to start: street people fall back to the
 // Quaternius rigs when no Ara model loaded, and role people and
 // sitters simply wait for their own set.
-export const crowdReadyPromise = Promise.all([...CROWD_DEFS, ...ARA_DEFS].map(loadOne)).then(list => {
+export const crowdReadyPromise = Promise.all([...CROWD_DEFS, ...ARA_DEFS, ...UNIFORM_DEFS].map(loadOne)).then(list => {
   const loaded = list.filter(Boolean);
   crowdModels = loaded.filter(m => !m.ara);
-  araModels = loaded.filter(m => m.ara);
+  araModels = loaded.filter(m => m.ara && !m.role);
+  uniformModels = loaded.filter(m => m.role);
   crowdReadyFlag = loaded.length > 0;
   for (const cb of crowdWaiters) { try { cb(crowdReadyFlag); } catch (e) { /* ignore */ } }
   crowdWaiters = [];
@@ -435,15 +463,19 @@ export function cloneSkinned(source) {
 }
 function pickModel(index, sexWanted, kind) {
   // kind: 'ara' (realistic street crowd), 'quat' (Quaternius role and
-  // seated rigs), or undefined (street people: Ara first, Quaternius
-  // as the fallback when no Ara model loaded, so the crowd is never
-  // blocked on the new files). A kind that asked for a set with
-  // nothing loaded returns null instead of silently swapping sets:
-  // a guard must never become an Ara civilian, and a sitter must
-  // never become an Ara rig whose seated pose is not measured.
+  // seated rigs), 'police' / 'security' / 'sailor' (Ara uniformed
+  // role people, generated already in uniform), or undefined (street
+  // people: Ara first, Quaternius as the fallback when no Ara model
+  // loaded, so the crowd is never blocked on the new files). A kind
+  // that asked for a set with nothing loaded returns null instead of
+  // silently swapping sets: a guard must never become an Ara
+  // civilian, an officer must never become a civilian either, and a
+  // sitter must never become an Ara rig whose seated pose is not
+  // measured.
   let pool;
   if (kind === 'quat') pool = crowdModels || [];
   else if (kind === 'ara') pool = araModels || [];
+  else if (kind === 'police' || kind === 'security' || kind === 'sailor') pool = (uniformModels || []).filter(m => m.role === kind);
   else if (index !== undefined && index !== null) pool = crowdModels || [];
   else pool = (araModels && araModels.length) ? araModels : (crowdModels || []);
   if (!pool.length) return null;
@@ -733,11 +765,11 @@ export function atlasImageReady(model) {
 // null when no crowd model is loaded yet.
 export function makeRiggedPerson(opts) {
   const o = opts || {};
-  // Which rig set: an explicit kind wins (guards and sitters pass
-  // 'quat', see below); a person with an explicit coat colour is a
-  // role person whose clothes must be an exact uniform colour
-  // (staff, officers, the market vendor all pass coatColor), so they
-  // stay on the Quaternius rigs whose palette can be recoloured;
+  // Which rig set: an explicit kind wins (guards pass 'security',
+  // officers 'police', sailors 'sailor', sitters 'quat'); a person
+  // with an explicit coat colour and no kind is a role person whose
+  // clothes must be an exact colour (staff, the market vendor), so
+  // they stay on the Quaternius rigs whose palette can be recoloured;
   // everyone else is an anonymous street person and gets the
   // realistic Ara rigs, falling back to Quaternius when no Ara model
   // loaded.
@@ -891,9 +923,10 @@ export function makeRiggedPerson(opts) {
       // The model this person was built from, kept on the person so
       // callers (the substation guards) can reach the matching Idle
       // clip and retry the look without reverse-matching clips.
-      // kind rides with it ('ara' or 'quat') so upgrades and rebuilds
-      // keep a role person on their rig and a street person on theirs.
-      model, kind: model.ara ? 'ara' : 'quat',
+      // kind rides with it ('ara', 'quat', or a uniform role) so
+      // upgrades and rebuilds keep a role person on their rig and a
+      // street person on theirs.
+      model, kind: model.role || (model.ara ? 'ara' : 'quat'),
       phone: !!o.phone, pockets: !!o.pockets, bags: o.bags || 0, age, stoop: traits.stoop,
       heading, bounds, lane, look, body,
       x: startX,
@@ -1082,12 +1115,12 @@ export function upgradePedestrian(p) {
     bounds: p.bounds, lane: p.lane, leader: p.leader, latOffset: p.latOffset,
     phone: p.phone, pockets: p.pockets, bags: p.bags, age: p.age,
     look: p.look, body: p.body, idle: p.idle,
-    // Keep a role person on their rig: a uniformed officer or staff
-    // member who started as a primitive must upgrade to the
-    // Quaternius rig whose palette carries their uniform colour, not
-    // to an Ara civilian. A street person takes the street default
-    // (Ara first).
-    kind: p.uniform ? 'quat' : undefined
+    // Keep a role person on their rig: a police officer upgrades to
+    // the Ara police model, a sailor to the Ara sailor, other
+    // uniformed staff (doctor, vendor) to the Quaternius rig whose
+    // palette carries their colour. A street person takes the street
+    // default (Ara first).
+    kind: p.uniform === 'police' ? 'police' : (p.uniform === 'navy' ? 'sailor' : (p.uniform ? 'quat' : undefined))
   });
   if (!rigged) return false;
   // Same culling guard as addStaff: an upgraded figure must not be
@@ -1121,6 +1154,10 @@ export function upgradePedestrian(p) {
     // without it updatePedestrian defaults to PI, which turns a
     // Casual-rig person (faceYaw 0, faces +Z) backwards.
     p.faceYaw = rigged.faceYaw; p.idle = rigged.idle;
+    // The model and kind ride across too, so callers can tell an Ara
+    // uniformed person (uniform baked in, no primitive kit to add)
+    // from a Quaternius role person after the upgrade.
+    p.model = rigged.model; p.kind = rigged.kind;
     p.legL = null; p.legR = null; p.armL = null; p.armR = null; p.headGroup = null; p.bagMeshes = [];
     return true;
   } catch (e) { return false; }
