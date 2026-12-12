@@ -1230,11 +1230,32 @@ export function resolveMove(x, z, dx, dz, colliders) {
   const list = colliders || activeColliders;
   if (!list || !list.length || (!dx && !dz)) return { x: x + dx, z: z + dz };
   const r = PLAYER_RADIUS;
-  const insideNow = hitsAnyBox(x, z, r, list);
+  // A step on one axis is blocked only when it pushes the player
+  // INTO a box on that axis: the new circle overlaps the box and the
+  // centre moved closer to the box along the step axis. Sliding
+  // parallel to a wall is free, even when the circle already grazes
+  // it, and a player whose centre starts inside a box (a bad spawn,
+  // or a moving person box that swept over him) can always walk back
+  // out. The old insideNow test switched ALL collision off whenever
+  // the player touched any one box, so grazing a wall, or a walker
+  // brushing past, let him ghost through people and walls alike.
+  const axisDist = (p, a, b) => {
+    const lo = a === 'x' ? b.x0 : b.z0;
+    const hi = a === 'x' ? b.x1 : b.z1;
+    return p < lo ? lo - p : (p > hi ? p - hi : 0);
+  };
   let nx = x + dx;
-  if (!insideNow && hitsAnyBox(nx, z, r, list)) nx = x;
+  if (dx) {
+    for (const b of list) {
+      if (circleHitsBox(nx, z, r, b) && axisDist(nx, 'x', b) < axisDist(x, 'x', b)) { nx = x; break; }
+    }
+  }
   let nz = z + dz;
-  if (!insideNow && hitsAnyBox(nx, nz, r, list)) nz = z;
+  if (dz) {
+    for (const b of list) {
+      if (circleHitsBox(nx, nz, r, b) && axisDist(nz, 'z', b) < axisDist(z, 'z', b)) { nz = z; break; }
+    }
+  }
   return { x: nx, z: nz };
 }
 
