@@ -22,17 +22,24 @@ let homeKind = null, homeOnLeave = null;
 let homeYaw = 0, homePitch = 0;
 let homeBounds = { x: [-6, 6], z: [-4, 4] };
 let homeColliders = []; // wall boxes for the current place, rebuilt by enterPlace
-// People are solid to the player on foot: the terminal crowd and the
-// room walkers (market crowd, staff, officers) get a small box each in
-// the player's collider list, so he cannot walk through a person. The
-// boxes are rebuilt from the live positions each step, so they follow
-// the walkers.
+// People are solid to the player on foot: the terminal crowd, the
+// room walkers (market crowd, staff, officers) and the seated
+// symposium audience get a small box each in the player's collider
+// list, so he cannot walk through a person. The boxes are rebuilt
+// from the live positions each step, so they follow the walkers.
 function homePersonBoxes() {
   const out = [];
   const list = homeKind === 'terminal' ? terminalPedestrians : roomWalkers;
   for (const p of list || []) {
     if (!p || !p.group) continue;
     out.push({ x0: p.x - 0.3, z0: p.z - 0.3, x1: p.x + 0.3, z1: p.z + 0.3 });
+  }
+  if (homeKind === 'symposium') {
+    for (const p of symposiumAudience) {
+      if (!p || !p.group) continue;
+      const ax = p.group.position.x, az = p.group.position.z;
+      out.push({ x0: ax - 0.3, z0: az - 0.3, x1: ax + 0.3, z1: az + 0.3 });
+    }
   }
   return out;
 }
@@ -71,19 +78,28 @@ let vaultBlinkers = [];
 let vaultNeedles = [];
 let vaultReadouts = [];
 let vaultReadAt = -100;
-// Uniformed forces: a police officer or a sailor, built from a normal
-// pedestrian (rigged if the crowd models are loaded, primitive if not)
-// with a cap, a badge or neckerchief, and a recoloured uniform. The cap
-// and badge sit on the front of the body: rigged models face -z, the
-// primitive figure faces +z. The uniform is tracked on the person, so
-// if the crowd upgrade swaps the body for a rigged one later, the
-// uniform can be re-applied (see updateOfficer). The rigged facing
-// differs by model: the Atlas rigs face -z (faceYaw PI), the Casual
-// rig faces +z (faceYaw 0), so the front side follows faceYaw - a
+// Uniformed forces: a police officer or a sailor. The realistic Ara
+// uniform models wear the uniform already (navy police uniform with
+// cap and gold badge; white sailor dress with navy neck scarf), so
+// no primitive kit is added on top of them. The coat and leg colours
+// in makeOfficer only dress the hidden primitive stand-in used until
+// the models load, and the cap/badge kit below is the fallback for a
+// figure that is not an Ara uniform model (staff and vendor kinds
+// still use it). The uniform is tracked on the person, so if the
+// crowd upgrade swaps the body for a rigged one later, the uniform
+// can be re-applied (see updateOfficer). The rigged facing differs
+// by model: the Atlas rigs face -z (faceYaw PI), the Casual rig
+// faces +z (faceYaw 0), so the front side follows faceYaw - a
 // blanket -1 put a Jade-rig officer's cap brim and badge on his back.
 const OFFICER_SKINS = [0x2a1a12, 0x6b4a2f, 0xc89b7a, 0xe8b88a];
 function dressUniform(p, kind) {
   if (!p || !p.group) return;
+  // Ara uniform model: cap, badge and uniform are baked in. Adding
+  // the primitive kit would put a second cap and badge on him.
+  if (p.kind === 'police' || p.kind === 'sailor' || p.kind === 'security') {
+    p.uniform = kind; p.uniformGroup = p.group;
+    return;
+  }
   const front = (p.rigged && p.faceYaw) ? -1 : 1;
   const old = [];
   p.group.traverse(o => { if (o.userData && o.userData.uniformPart) old.push(o); });
@@ -185,6 +201,10 @@ function dressUniform(p, kind) {
 }
 function makeOfficer(kind, opts) {
   const o = Object.assign({}, opts);
+  // The realistic Ara uniform model for the role (see crowd.js
+  // UNIFORM_DEFS); coat and leg colours dress only the hidden
+  // primitive stand-in until the models load.
+  o.kind = kind === 'police' ? 'police' : 'sailor';
   if (kind === 'police') { o.coatColor = 0x1a2a4a; o.legColor = 0x141c28; }
   else { o.coatColor = 0xf2f2f2; o.legColor = 0xe8e8e8; }
   if (o.skinColor === undefined) o.skinColor = OFFICER_SKINS[Math.floor(Math.random() * OFFICER_SKINS.length)];
@@ -199,12 +219,9 @@ function updateOfficer(p, dt) {
   // Sex guard: a person built before the crowd models loaded starts
   // as a hidden primitive and upgrades to a rigged model later, and
   // that upgrade does not carry the requested sex, so it can land on
-  // the wrong-sex rig (a female doctor, a male nurse). The upgrade
-  // also does not copy the model onto the person, so an upgraded rig
-  // is recognised by rigged being true with no model: it is rebuilt
-  // from the same look, body and age with the wanted sex and swapped
-  // in place, which is correct by construction. A directly built rig
-  // is only rebuilt when its model has the wrong sex.
+  // the wrong-sex rig (a female doctor, a male nurse). Such a person
+  // is rebuilt from the same look, body and age with the wanted sex
+  // and swapped in place, which is correct by construction.
   if (p.sexWanted && !p.sexFixed && p.rigged) {
     const wrongSex = (p.model && p.model.sex && p.model.sex !== p.sexWanted) || !p.model;
     if (wrongSex) {
@@ -212,10 +229,12 @@ function updateOfficer(p, dt) {
       if (!p.sexFixAt || now - p.sexFixAt > 2000) {
         p.sexFixAt = now;
         try {
-          // A uniformed officer or staff member rebuilds on the
-          // Quaternius rigs (their uniform colour lives in the
-          // recoloured palette); a street person keeps their rig.
-          const r = makeRiggedPerson({ x: p.x, z: p.z, heading: p.heading, speed: p.speed, idle: true, look: p.look, body: p.body, age: p.age, sex: p.sexWanted, baseY: p.baseY || 0, kind: p.uniform ? 'quat' : (p.model && p.model.ara ? 'ara' : undefined) });
+          // A police officer or sailor rebuilds on the Ara uniform
+          // model for the role; other uniformed staff (doctor,
+          // vendor) rebuild on the Quaternius rigs, whose palette
+          // carries their colour; a street person keeps their rig.
+          const rebuildKind = p.uniform === 'police' ? 'police' : (p.uniform === 'navy' ? 'sailor' : (p.uniform ? 'quat' : (p.model && p.model.ara ? 'ara' : undefined)));
+          const r = makeRiggedPerson({ x: p.x, z: p.z, heading: p.heading, speed: p.speed, idle: true, look: p.look, body: p.body, age: p.age, sex: p.sexWanted, baseY: p.baseY || 0, kind: rebuildKind });
           if (r) {
             const parent = p.group.parent;
             const pos = p.group.position.clone(), rot = p.group.rotation.clone();
@@ -224,7 +243,7 @@ function updateOfficer(p, dt) {
             if (parent) parent.add(r.group);
             p.group = r.group; p.mixer = r.mixer; p.rootBone = r.rootBone; p.rootRest = r.rootRest;
             p.headBone = r.headBone; p.torsoBone = r.torsoBone; p.stoop = r.stoop; p.rigged = true;
-            p.faceYaw = r.faceYaw; p.model = r.model; p.sexFixed = true;
+            p.faceYaw = r.faceYaw; p.model = r.model; p.kind = r.kind; p.sexFixed = true;
             if (p.uniform) dressUniform(p, p.uniform);
           }
         } catch (e) { /* the wrong-sex rig stays rather than breaking the scene */ }
@@ -5107,10 +5126,12 @@ function homeAnimateFrame() {
       showHomeToast('Train service desk - buy your ticket here (0.1 ZAMA). Click the desk.');
     }
   }
-  // People cross the terminal concourse, going to work.
+  // People cross the terminal concourse, going to work. The player
+  // is a fixed person to the crowd: walkers step around him instead
+  // of brushing through him.
   if (homeKind === 'terminal') {
     for (const p of terminalPedestrians) updatePedestrian(p, dt);
-    separateCrowd(terminalPedestrians);
+    separateCrowd(terminalPedestrians, getPlayerPos(), dt);
   }
   // Wind tunnel: the fan spins up while a test runs, the gauge needle
   // follows, and the test completes after a few seconds.
@@ -5156,9 +5177,10 @@ function homeAnimateFrame() {
       if (dx * dx + dz * dz < 1.2 * 1.2) takePodium();
     }
   }
-  // Police station / Navy barracks: officers and sailors walk the room.
+  // Police station / Navy barracks: officers and sailors walk the
+  // room, stepping around the player instead of through him.
   for (const p of roomWalkers) updateOfficer(p, dt);
-  separateCrowd(roomWalkers);
+  separateCrowd(roomWalkers, getPlayerPos(), dt);
   // Sensor vault: the sensor lights blink, and the gauge needles follow
   // the live pressures from the valve room (re-read once a second).
   if (homeKind === 'sensorvault') {
