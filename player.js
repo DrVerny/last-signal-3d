@@ -778,6 +778,14 @@ function restoreRiggedBones() {
 // degrees about each bone's local X axis (same numbers as Jade's seated
 // pose in crowd.js). Bone names are the Ara rig's: UpLeg is the thigh,
 // Leg the shin, Arm the upper arm, ForeArm the forearm, Spine the torso.
+// The spine leans FORWARD (positive X, measured in Node: positive moves
+// the head toward +z, the steering wheel; negative moves it back toward
+// the seat back). The old Spine -7 was a slight backward lean and left
+// the seated head at 1.38 m with the crown at 1.48 m, through the sedan
+// roof at 1.39 m. The +32 total forward lean drops the head about
+// 0.05 m; with the seat base at 0.35 the crown lands about 1.34 m,
+// under the roof. The lean is spread over Spine, Spine1 and Spine2 so
+// the back curves instead of hinging at one joint.
 function riggedSitPose() {
   if (!avatarBones || !avatarRestQuats) return;
   const deg = THREE.MathUtils.degToRad;
@@ -793,7 +801,7 @@ function riggedSitPose() {
   delta('LeftLeg', -70); delta('RightLeg', -90);
   delta('LeftArm', 45); delta('RightArm', 45);
   delta('LeftForeArm', -55); delta('RightForeArm', -55);
-  delta('Spine', -7);
+  delta('Spine', 14); delta('Spine1', 10); delta('Spine2', 8);
 }
 export function getAvatar() { return avatar || buildPlayerAvatar(); }
 export function detachAvatar() {
@@ -1857,9 +1865,17 @@ export function buildCar(colorHex, opts) {
   }
   wheel.position.set(-0.38, steerY, steerZ); wheel.rotation.x = -0.4; g.add(wheel);
   // Driver head and steering wheel positions (car-local), for the
-  // in-car driving camera.
+  // in-car driving camera. headPos is the old eye point (kept: the car
+  // door hinge is sized from its z, see buildCarDoor). eyePos is the
+  // seated driver's actual eye point, measured in the harness at the
+  // Batch 6 seat (seat base 0.35, scale 0.62, forward-lean sit pose):
+  // head joint y 1.217, z 0.531, so the first-person camera sits at the
+  // eyes instead of behind the head, where the leaning head would fill
+  // the top of the frame. The seat is the same in every car type, so
+  // the eye point is a fixed vector, not cabY-dependent.
   g.userData.steerPos = new THREE.Vector3(-0.38, steerY, steerZ);
   g.userData.headPos = new THREE.Vector3(-0.38, dims.cabY + 0.02, 0.3);
+  g.userData.eyePos = new THREE.Vector3(-0.38, 1.22, 0.53);
   g.traverse(oo => { oo.userData.keepAlive = true; });
   return g;
 }
