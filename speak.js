@@ -11,6 +11,7 @@
 // dialogue line, so it runs even when the voice is muted or unavailable.
 
 import { characterKey, setSpeakingCharacter, clearSpeakingCharacter } from './gestures.js';
+import { isSoundMuted } from './sound.js';
 
 const VOICE_PROFILES = {
   // pitch: 0 to 2 (1 is the voice's natural pitch). rate: 0.1 to 10.
@@ -112,7 +113,10 @@ export function speakLine(who, text, onDone) {
     }
   };
   try { setSpeakingCharacter(who); } catch (e) { /* gesture is best effort */ }
-  if (muted || !text) {
+  // The master mute (Sound button or N key, owned by sound.js) silences
+  // voices too, whatever the Voice button says. Unmuting restores the
+  // voice exactly as the Voice button left it.
+  if (muted || isSoundMuted() || !text) {
     setTimeout(done, readingTimeMs(text));
     return;
   }
