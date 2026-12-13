@@ -380,6 +380,7 @@ export function buildAstoriaReal(scene) {
   group.name = 'astoriaReal';
   const colliders = [];
   const windowMats = [];
+  const lampMats = [];
   const meta = {
     source: data.source,
     bbox: data.bbox,
@@ -537,6 +538,19 @@ export function buildAstoriaReal(scene) {
       colliders.push({ x0: p[0] - 0.25, z0: p[1] - 0.25, x1: p[0] + 0.25, z1: p[1] + 0.25 });
     }
     const lampPts = samplePolyline(clipped, 60, 6.5, 30).concat(samplePolyline(clipped, 60, -6.5, 60));
+    // Lamp glow: the merged furniture mesh cannot glow, so each lamp
+    // also gets a halo sprite and a pool of light on the pavement.
+    // The materials are returned in `lamps` for the act's time-of-day
+    // switch (off in daylight, on at dusk and night), the same shape
+    // makeStreetLight registers in act2.js.
+    const glowCanvas = document.createElement('canvas'); glowCanvas.width = 128; glowCanvas.height = 128;
+    const gctx = glowCanvas.getContext('2d');
+    const grad = gctx.createRadialGradient(64, 64, 2, 64, 64, 64);
+    grad.addColorStop(0, 'rgba(255,233,168,1)');
+    grad.addColorStop(0.4, 'rgba(255,217,160,0.45)');
+    grad.addColorStop(1, 'rgba(255,217,160,0)');
+    gctx.fillStyle = grad; gctx.fillRect(0, 0, 128, 128);
+    const glowTex = new THREE.CanvasTexture(glowCanvas);
     for (const p of lampPts) {
       if (pointInAnyBuilding(p[0], p[1], data.buildings)) continue;
       const post = new THREE.CylinderGeometry(0.07, 0.09, 4.6, 6);
@@ -548,6 +562,13 @@ export function buildAstoriaReal(scene) {
       furn.addGeometry(head, m, [1.0, 0.8, 0.4]);
       head.dispose();
       meta.lamps++;
+      const glowMat = new THREE.SpriteMaterial({ map: glowTex, color: 0xffe9a8, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false });
+      const glow = new THREE.Sprite(glowMat);
+      glow.scale.set(3.6, 3.6, 1); glow.position.set(p[0], 4.7, p[1]); group.add(glow);
+      const poolMat = new THREE.MeshBasicMaterial({ color: 0xffd9a0, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false });
+      const pool = new THREE.Mesh(new THREE.CircleGeometry(3.6, 24), poolMat);
+      pool.rotation.x = -Math.PI / 2; pool.position.set(p[0], 0.06, p[1]); group.add(pool);
+      lampMats.push({ headMat: null, glowMat, poolMat });
       // Solid: the lamp post is a real obstacle on the sidewalk, like
       // the tree trunks above.
       colliders.push({ x0: p[0] - 0.2, z0: p[1] - 0.2, x1: p[0] + 0.2, z1: p[1] + 0.2 });
@@ -570,6 +591,7 @@ export function buildAstoriaReal(scene) {
     spawn: { ...ASTORIA_SPAWN },
     carSpot: { ...ASTORIA_CAR_SPOT },
     windowMats,
+    lamps: lampMats,
     meta,
   };
 }
