@@ -26,13 +26,15 @@ const sportsCarPromise = new Promise((resolve) => {
 });
 export function sportsCarReadyNow() { return sportsCarReady; }
 
-// ---------- Third-person camera ----------
-// First-person is the camera at the player's eyes. Third-person puts the
-// camera behind and above a visible player avatar, so the player sees
-// himself walk, drive and sleep. Default is third-person on touch
-// devices (no keyboard, the avatar shows where you are) and first-person
-// on desktop. The toggle is always available (C key or the Camera button).
-let thirdPerson = false;
+// ---------- Camera views: first, second and third ----------
+// First view is the camera at the player's eyes. Second view is close
+// behind and over the shoulder, the character big in frame. Third view
+// is the wider camera behind and above a visible player avatar, so the
+// player sees himself walk, drive and sleep. C (or the Camera button,
+// or the touch button) cycles first to second to third and back to
+// first, on foot and in every car. Default is third view, as before.
+let cameraView = 3; // 1 first, 2 second (close), 3 third (wide)
+let thirdPerson = true; // derived: second and third both show the avatar
 // The third-person camera sits at a fixed 4 m behind the avatar. There
 // used to be a zoom in/out (buttons, mouse wheel, pinch) from 2 m to
 // 8 m, but the user asked for it removed: zoomed all the way in the
@@ -43,28 +45,75 @@ let thirdPerson = false;
 const zoomDist = 4;
 export function isThirdPerson() { return thirdPerson; }
 export function getZoom() { return zoomDist; }
-export function setThirdPerson(on) {
-  thirdPerson = !!on;
+export function getCameraView() { return cameraView; }
+export function cameraViewLabel(view) {
+  const v = view === undefined ? cameraView : view;
+  return v === 1 ? '1st' : (v === 2 ? '2nd' : '3rd');
+}
+// The drive-camera name for the current view: first view sits at the
+// seated eye point, second view is close behind the driver side, third
+// view is the wider chase framing.
+export function getDriveCameraView() {
+  return cameraView === 1 ? 'incar' : (cameraView === 2 ? 'close' : 'chase');
+}
+function paintCameraButtons() {
+  const label = cameraViewLabel();
+  try { const b = document.getElementById('camBtn'); if (b) b.textContent = 'Camera: ' + label + ' (C)'; } catch (e) { /* no button yet */ }
+  try { const b = document.getElementById('touchCamBtn'); if (b) b.textContent = label; } catch (e) { /* no touch button yet */ }
+  // The drive View buttons show the same active view, so the label is
+  // never stale whichever button or key changed it.
+  for (const id of ['driveViewBtn', 'plDriveViewBtn']) {
+    try { const b = document.getElementById(id); if (b) b.textContent = 'View: ' + label + ' person (C)'; } catch (e) { /* no drive button */ }
+  }
+}
+export function setCameraView(view) {
+  cameraView = view === 1 || view === 2 ? view : 3;
+  thirdPerson = cameraView > 1;
   // Remember the choice, so it survives a reload and the next act: the
   // player wants to see himself, and the old code reset the camera to
-  // first-person on desktop every time the page loaded.
+  // first-person on desktop every time the page loaded. The old
+  // true/false key is kept in step for any older saved state.
+  try { localStorage.setItem('lastSignalCameraView', String(cameraView)); } catch (e) { /* ignore */ }
   try { localStorage.setItem('lastSignalCamera3rd', thirdPerson ? '1' : '0'); } catch (e) { /* ignore */ }
-  try { const b = document.getElementById('camBtn'); if (b) b.textContent = thirdPerson ? 'Camera: 3rd (C)' : 'Camera: 1st (C)'; } catch (e) { /* no button yet */ }
-  try { const b = document.getElementById('touchCamBtn'); if (b) b.textContent = thirdPerson ? '3rd' : '1st'; } catch (e) { /* no touch button yet */ }
+  paintCameraButtons();
+  return cameraView;
 }
-// The camera mode to start with: the saved choice if there is one, else
-// third-person. The player wants to see himself walk, drive and sleep,
-// so third-person is the default on every device, not first-person on
-// desktop.
-function cameraModeDefault() {
+// Legacy switch used by seats and drive starts that must show the
+// character: turning it on keeps a second or third view the player
+// already chose, and only lifts first view to third. Turning it off
+// is first view.
+export function setThirdPerson(on) {
+  if (on) { if (cameraView === 1) setCameraView(3); else paintCameraButtons(); }
+  else setCameraView(1);
+}
+// The camera view to start with: the saved choice if there is one
+// (the new three-view key first, then the old first/third key), else
+// third view. The player wants to see himself walk, drive and sleep,
+// so third view is the default on every device.
+function cameraViewDefault() {
   try {
-    const saved = localStorage.getItem('lastSignalCamera3rd');
-    if (saved === '1') return true;
-    if (saved === '0') return false;
+    const saved = localStorage.getItem('lastSignalCameraView');
+    if (saved === '1' || saved === '2' || saved === '3') return Number(saved);
+    const old = localStorage.getItem('lastSignalCamera3rd');
+    if (old === '1') return 3;
+    if (old === '0') return 1;
   } catch (e) { /* ignore */ }
-  return true;
+  return 3;
 }
-export function toggleThirdPerson() { setThirdPerson(!thirdPerson); }
+// One C press, one step: the shared player key handler and a drive
+// key handler can both see the same keydown event, and a relative
+// cycle would step twice. The event object itself is the dedupe
+// token, so whichever handler runs first cycles and the other
+// simply reads the new view.
+let lastCycleEvent = null;
+export function cycleCameraView(ev) {
+  if (ev && ev === lastCycleEvent) return cameraView;
+  if (ev) lastCycleEvent = ev;
+  return setCameraView(cameraView % 3 + 1);
+}
+// Kept name for the C key and Camera buttons: now cycles all three
+// views, first to second to third to first.
+export function toggleThirdPerson(ev) { cycleCameraView(ev); }
 export function isTouchDevice() {
   try {
     if (typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(pointer: coarse)').matches) return true;
@@ -1208,14 +1257,21 @@ export function applyPlayerPresence(o) {
   // and the legs must step at run pace or they glide under him.
   const running = o.moving && Math.hypot(o.moveDx || 0, o.moveDz || 0) > 1.5;
   updateAvatarWalk(o.moving, o.dt || 0.016, running);
-  // Third-person camera: behind the avatar relative to the look yaw, and
-  // above it. Forward is (-sin yaw, -cos yaw), so behind is the opposite.
-  // camDist shortens the distance in tight spaces (the train car); the
-  // default 4 m would put the camera through the roof arch there.
-  const dist = o.camDist || zoomDist;
+  // Second and third view camera: behind the avatar relative to the
+  // look yaw, and above it. Forward is (-sin yaw, -cos yaw), so behind
+  // is the opposite. camDist shortens the distance in tight spaces
+  // (the train car); the default 4 m would put the camera through the
+  // roof arch there. Second view is the close over-the-shoulder
+  // framing: about 2 m back and offset to his right, so the character
+  // is big in frame and the way ahead stays visible past him. Third
+  // view keeps the wider 4 m framing exactly as before.
+  const baseDist = o.camDist || zoomDist;
+  const dist = cameraView === 2 ? Math.min(baseDist, 2.0) : baseDist;
+  const shoulder = cameraView === 2 ? 0.55 : 0;
   const bx = Math.sin(o.yaw), bz = Math.cos(o.yaw);
-  let camX = o.x + bx * dist;
-  let camZ = o.z + bz * dist;
+  const rx = Math.cos(o.yaw), rz = -Math.sin(o.yaw);
+  let camX = o.x + bx * dist + rx * shoulder;
+  let camZ = o.z + bz * dist + rz * shoulder;
   // Keep the camera inside the room: in a small room like the valve
   // chamber the fixed 4 m distance would push the camera through the
   // wall when the player stands near it facing it. Clamp to the bounds
@@ -1232,7 +1288,7 @@ export function applyPlayerPresence(o) {
   // eye level as the horizontal distance shrinks, so the view levels out
   // instead of tipping over the top of his head.
   const hDist = Math.hypot(camX - o.x, camZ - o.z);
-  const camY = (o.eyeY || 1.7) + dist * 0.28 * Math.min(1, hDist / dist);
+  const camY = (o.eyeY || 1.7) + dist * (cameraView === 2 ? 0.18 : 0.28) * Math.min(1, hDist / dist);
   // Squeezed against a wall the camera sits almost on top of the
   // avatar and his head fills the screen (the "overhead, looking
   // straight down" wedge when walking backward into a wall): hide
@@ -1246,7 +1302,54 @@ export function applyPlayerPresence(o) {
   // the bottom edge of the frame. On a raised floor the aim rises with
   // the ground, or the camera stares at the slab under the avatar.
   const fx = -Math.sin(o.yaw), fz = -Math.cos(o.yaw);
-  o.camera.lookAt(o.x + fx * 1.2, groundY + 1.35, o.z + fz * 1.2);
+  o.camera.lookAt(o.x + fx * 1.2 + rx * shoulder, groundY + 1.35, o.z + fz * 1.2 + rz * shoulder);
+  return true;
+}
+
+// ---------- Climb camera ----------
+// While climbing, the character and the work must be on screen: body,
+// hands and feet on the rungs or planks, followed through the whole
+// climb, with no manual camera change. The acts call beginClimbCamera
+// when a climb starts (first view lifts to second view for the climb,
+// second and third stay as chosen) and frameClimbCamera each frame to
+// sit side-on to the climber; endClimbCamera restores the pre-climb
+// view unless the player changed view himself during the climb. Drag
+// orbit still works: the act passes its look yaw as an orbit offset
+// around the side-on framing, so dragging circles the climber without
+// losing him.
+let climbCamPrevView = null, climbCamView = null;
+export function beginClimbCamera() {
+  if (climbCamPrevView !== null) return;
+  climbCamPrevView = cameraView;
+  if (cameraView === 1) setCameraView(2);
+  climbCamView = cameraView;
+}
+export function endClimbCamera() {
+  if (climbCamPrevView === null) return;
+  const prev = climbCamPrevView, during = climbCamView;
+  climbCamPrevView = null; climbCamView = null;
+  if (cameraView === during && prev !== cameraView) setCameraView(prev);
+  else paintCameraButtons();
+}
+export function frameClimbCamera(camera, x, y, z, orbitYaw, side) {
+  if (!camera) return false;
+  if (climbCamPrevView === null) beginClimbCamera();
+  const yaw = isFinite(orbitYaw) ? orbitYaw : 0;
+  // Side-on offset, a little behind the climber, rotated by the drag
+  // orbit. Second view frames closer than third.
+  const dist = cameraView === 2 ? 3.1 : 4.2;
+  const s = side === -1 ? -1 : 1;
+  const ox = s * dist, oz = 0.9;
+  const cosY = Math.cos(yaw), sinY = Math.sin(yaw);
+  camera.position.set(
+    x + ox * cosY + oz * sinY,
+    y + 1.45,
+    z - ox * sinY + oz * cosY
+  );
+  camera.rotation.order = 'YXZ';
+  camera.lookAt(x, y + 0.95, z);
+  const a = getAvatar();
+  if (a) a.visible = true;
   return true;
 }
 
@@ -1298,6 +1401,10 @@ export function moveDelta(keys, yaw, speed) {
 // not fill the frame. The seat itself is never moved here.
 export function positionDriveCamera(camera, car, view, orbitYaw, orbitPitch) {
   if (!camera || !car) return false;
+  // Numeric views are accepted too: 1 first, 2 second, 3 third.
+  if (view === 1) view = 'incar';
+  else if (view === 2) view = 'close';
+  else if (view === 3) view = 'chase';
   try { car.updateMatrixWorld(true); } catch (e) { /* matrix is best effort */ }
   const driver = getAvatar();
   if (driver && driver.parent === car) driver.visible = view !== 'incar';
@@ -1313,14 +1420,22 @@ export function positionDriveCamera(camera, car, view, orbitYaw, orbitPitch) {
   }
   const yaw = isFinite(orbitYaw) ? orbitYaw : 0;
   const pitch = isFinite(orbitPitch) ? orbitPitch : 0;
-  const baseX = -2.05, baseZ = -4.9;
+  // Second view (close) sits just behind the driver side, low enough
+  // that the seated character is big in frame through the glass.
+  // Third view (chase) keeps the wider Batch 10 framing unchanged.
+  const close = view === 'close';
+  const baseX = close ? -1.55 : -2.05, baseZ = close ? -2.7 : -4.9;
   const cosY = Math.cos(yaw), sinY = Math.sin(yaw);
   const camLocal = new THREE.Vector3(
     baseX * cosY + baseZ * sinY,
-    Math.max(1.45, Math.min(4.1, 2.45 + pitch * 1.1)),
+    close
+      ? Math.max(1.25, Math.min(2.9, 1.75 + pitch * 0.8))
+      : Math.max(1.45, Math.min(4.1, 2.45 + pitch * 1.1)),
     -baseX * sinY + baseZ * cosY
   );
-  const targetLocal = new THREE.Vector3(-0.2, 1.02, 0.45 + Math.max(0, cosY) * 1.4);
+  const targetLocal = close
+    ? new THREE.Vector3(-0.38, 1.02, 0.35 + Math.max(0, cosY) * 0.7)
+    : new THREE.Vector3(-0.2, 1.02, 0.45 + Math.max(0, cosY) * 1.4);
   camera.position.copy(car.localToWorld(camLocal));
   camera.rotation.order = 'YXZ';
   camera.lookAt(car.localToWorld(targetLocal));
@@ -1462,7 +1577,7 @@ export function buildTouchControls() {
   // Camera toggle + pad toggle, bottom-right.
   const misc = document.createElement('div');
   misc.id = 'touchMisc';
-  misc.innerHTML = '<button type="button" id="touchCamBtn">1st</button>'
+  misc.innerHTML = '<button type="button" id="touchCamBtn">3rd</button>'
     + '<button type="button" id="touchPadBtn">Keys</button>';
   document.body.appendChild(misc);
   document.getElementById('touchCamBtn').addEventListener('click', () => toggleThirdPerson());
@@ -1523,16 +1638,16 @@ export function buildTouchControls() {
   };
   addEventListener('pointerup', pinchEnd, true);
   addEventListener('pointercancel', pinchEnd, true);
-  // C toggles first/third person everywhere.
+  // C cycles first, second and third view everywhere.
   addEventListener('keydown', (e) => {
     if (e.key && e.key.toLowerCase() === 'c' && !e.repeat) {
       const tag = (e.target && e.target.tagName) || '';
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-      toggleThirdPerson();
+      toggleThirdPerson(e);
     }
   });
   setTouchVisible(isTouchDevice());
-  setThirdPerson(cameraModeDefault());
+  setCameraView(cameraViewDefault());
 }
 export function setTouchVisible(on) {
   touchVisible = !!on;
@@ -2121,5 +2236,5 @@ export function initPlayer() {
     const cb = document.getElementById('camBtn');
     if (cb) cb.onclick = () => toggleThirdPerson();
   } catch (e) { /* optional */ }
-  try { setThirdPerson(cameraModeDefault()); } catch (e) { /* ignore */ }
+  try { setCameraView(cameraViewDefault()); } catch (e) { /* ignore */ }
 }
