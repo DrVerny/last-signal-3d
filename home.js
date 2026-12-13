@@ -13,7 +13,7 @@ import { canvas, renderer, disposeScene, showFrameErrorBanner, healMorphsIfDirty
 import { getBalance, moneyFmt, grantPayout, spendMoney, getEquippedCarDef, getFuel, refillFuel, consumeFuelMiles } from './economy.js';
 import { makeCrowd, makePedestrian, updatePedestrian, showBriefing, separateCrowd } from './action.js';
 import { makeSeatedPerson, updateSeatedPerson, onCrowdReady, pickLook, makeRiggedPerson } from './crowd.js';
-import { moveDelta, applyPlayerPresence, beginPlayerFrame, setPlayerPos, getPlayerPos, buildCar, buildPlayerCar, hasKey, giveKey, getAvatar, setAvatarPose, detachAvatar, setThirdPerson, resolveMove, addBoxCollider, clearPinchPointers } from './player.js';
+import { moveDelta, applyPlayerPresence, beginPlayerFrame, setPlayerPos, getPlayerPos, buildCar, buildPlayerCar, hasKey, giveKey, getAvatar, setAvatarPose, detachAvatar, setThirdPerson, isThirdPerson, positionDriveCamera, resolveMove, addBoxCollider, clearPinchPointers } from './player.js';
 import { readingTimeMs, speakLine } from './speak.js';
 import { sfxHorn, isSoundMuted } from './sound.js';
 
@@ -1225,6 +1225,7 @@ function updatePlDriveBanner() {
 // yourself driving) and the in-car view (from the driver's seat).
 function togglePlDriveView() {
   plDriveView = plDriveView === 'chase' ? 'incar' : 'chase';
+  try { setThirdPerson(plDriveView === 'chase'); } catch (e) { /* camera state is best effort */ }
   const b = document.getElementById('plDriveViewBtn');
   if (b) b.textContent = plDriveView === 'chase' ? 'View: 3rd person (C)' : 'View: In-car (C)';
 }
@@ -1242,7 +1243,7 @@ function startPrologueDrive() {
   plDriveT = 0;
   plDriveDur = Math.min(60, Math.max(12, Math.round(PL_DRIVE_MILES / 85 * 60)));
   plDriveLastMilesShown = -1;
-  plDriveSpeed = PL_DRIVE_CREEP_SPEED; plDriveView = 'chase';
+  plDriveSpeed = PL_DRIVE_CREEP_SPEED; plDriveView = 'chase'; homeYaw = 0; homePitch = 0; try { setThirdPerson(true); } catch (e) { /* camera state is best effort */ }
   plDriveKeys = {};
   plDrivePedalGas = false; plDrivePedalBrake = false;
   // Drive keys are caught in the capture phase and stopped, so a C
@@ -1256,11 +1257,11 @@ function startPrologueDrive() {
     if (k === 'escape') { e.stopPropagation(); e.preventDefault(); endPrologueDrive(); return; }
     if (k === 'c' && !e.repeat) { e.stopPropagation(); e.preventDefault(); togglePlDriveView(); return; }
     if (k === 'h' && !e.repeat) { e.stopPropagation(); e.preventDefault(); try { sfxHorn(1); } catch (err) { /* horn is decoration */ } return; }
-    if (k === 'w' || k === 'a' || k === 's' || k === 'd') { e.stopPropagation(); plDriveKeys[k] = true; }
+    if (k === 'w' || k === 'a' || k === 's' || k === 'd' || k === 'arrowup' || k === 'arrowleft' || k === 'arrowdown' || k === 'arrowright') { e.stopPropagation(); e.preventDefault(); plDriveKeys[k] = true; }
   };
   plDriveKeyUpHandler = (e) => {
     const k = (e.key || '').toLowerCase();
-    if (k === 'w' || k === 'a' || k === 's' || k === 'd') { e.stopPropagation(); plDriveKeys[k] = false; }
+    if (k === 'w' || k === 'a' || k === 's' || k === 'd' || k === 'arrowup' || k === 'arrowleft' || k === 'arrowdown' || k === 'arrowright') { e.stopPropagation(); e.preventDefault(); plDriveKeys[k] = false; }
   };
   addEventListener('keydown', plDriveKeyHandler, true);
   addEventListener('keyup', plDriveKeyUpHandler, true);
@@ -1312,9 +1313,9 @@ function endPrologueDrive() {
 function updatePrologueDrive(dt, t) {
   if (!plDriveActive) return;
   plDriveT += dt;
-  const gas = plDriveKeys['w'] || plDrivePedalGas;
-  const brake = plDriveKeys['s'] || plDrivePedalBrake;
-  const steer = (plDriveKeys['d'] ? 1 : 0) - (plDriveKeys['a'] ? 1 : 0);
+  const gas = plDriveKeys['w'] || plDriveKeys['arrowup'] || plDrivePedalGas;
+  const brake = plDriveKeys['s'] || plDriveKeys['arrowdown'] || plDrivePedalBrake;
+  const steer = ((plDriveKeys['d'] || plDriveKeys['arrowright']) ? 1 : 0) - ((plDriveKeys['a'] || plDriveKeys['arrowleft']) ? 1 : 0);
   if (gas) plDriveSpeed = Math.min(PL_DRIVE_MAX_SPEED, plDriveSpeed + 6 * dt);
   else if (brake) {
     if (plDriveSpeed > 0) plDriveSpeed = Math.max(0, plDriveSpeed - 10 * dt);
@@ -1338,19 +1339,7 @@ function updatePrologueDrive(dt, t) {
     plDriveCar.position.x = plDriveCarX;
     // Nose tips toward the steering direction, so the steer reads.
     plDriveCar.rotation.y = Math.PI - steer * 0.12;
-    if (plDriveView === 'incar' && (plDriveCar.userData.eyePos || plDriveCar.userData.headPos)) {
-      // In-car view: from the driver's seat, over the steering wheel,
-      // looking down the road through the windscreen.
-      const head = plDriveCar.localToWorld((plDriveCar.userData.eyePos || plDriveCar.userData.headPos).clone());
-      homeCamera.position.set(head.x, head.y + Math.sin(t * 6) * 0.01, head.z);
-      homeCamera.lookAt(head.x, 1.0, head.z - 20);
-    } else {
-      // Chase view: behind and above the car, so the player sees himself
-      // driving. The camera sits at the fixed 4 m distance and follows
-      // the car's lane and steering, so the car never slides out of view.
-      homeCamera.position.set(plDriveCarX, 1.7 + 4 * 0.35 + Math.sin(t * 6) * 0.02, plDriveCar.position.z + 4 + 1.5);
-      homeCamera.lookAt(plDriveCarX, 1.0, plDriveCar.position.z - 8);
-    }
+    positionDriveCamera(homeCamera, plDriveCar, plDriveView, homeYaw, homePitch);
   } else if (homeCamera) {
     homeCamera.position.z -= plDriveSpeed * dt;
     homeCamera.position.x = plDriveCarX;
@@ -3150,6 +3139,7 @@ function seatTerminalFront() {
   driver.scale.set(0.62, 0.62, 0.62);
   terminalFrontCar.add(driver);
   terminalSeated = true;
+  homeYaw = 0; homePitch = 0;
   // A key held through the prologue drive end must not step him
   // straight back out on its next repeat.
   homeSuppressHeldKeys();
@@ -3191,15 +3181,8 @@ function getOutOfTerminalCar() {
 // can click.
 function updateTerminalSeatView() {
   if (!terminalFrontCar || !homeCamera) return;
-  const pos = new THREE.Vector3();
-  terminalFrontCar.getWorldPosition(pos);
-  const q = new THREE.Quaternion();
-  terminalFrontCar.getWorldQuaternion(q);
-  const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
-  const side = new THREE.Vector3(-1, 0, 0).applyQuaternion(q);
-  homeCamera.position.set(pos.x - fwd.x * 4.2 + side.x * 2.2, 2.0, pos.z - fwd.z * 4.2 + side.z * 2.2);
-  homeCamera.rotation.order = 'YXZ';
-  homeCamera.lookAt(pos.x, 1.0, pos.z);
+  // C toggles first/third person here too; dragging orbits third.
+  positionDriveCamera(homeCamera, terminalFrontCar, isThirdPerson() ? 'chase' : 'incar', homeYaw, homePitch);
 }
 // Swing the terminal car door after a get-out: it opens to about 66
 // degrees over half a second, holds open for a beat so he sees it,
@@ -4978,7 +4961,7 @@ function homeAnimateFrame() {
     const wasIn = prevPX > bx0 && prevPX < bx1 && prevPZ > bz0 && prevPZ < bz1;
     if (nowIn && !wasIn) { homeCamera.position.x = prevPX; homeCamera.position.z = prevPZ; }
   }
-  const moving = homeKeys['w'] || homeKeys['a'] || homeKeys['s'] || homeKeys['d'];
+  const moving = homeKeys['w'] || homeKeys['a'] || homeKeys['s'] || homeKeys['d'] || homeKeys['arrowup'] || homeKeys['arrowleft'] || homeKeys['arrowdown'] || homeKeys['arrowright'];
   homeCamera.position.y = 1.7 + (moving ? Math.sin(t * 5.2) * 0.03 : Math.sin(t * 0.8) * 0.008);
   homeCamera.rotation.order = 'YXZ';
   homeCamera.rotation.y = homeYaw;
@@ -5499,7 +5482,7 @@ addEventListener('keydown', (e) => {
   // Seated at the terminal front, the movement keys step him out
   // first (the key is then suppressed, so he stands beside the car
   // until he presses it afresh).
-  if (terminalSeated && (k === 'w' || k === 'a' || k === 's' || k === 'd' || k === 'e')) getOutOfTerminalCar();
+  if (terminalSeated && (k === 'w' || k === 'a' || k === 's' || k === 'd' || k === 'arrowup' || k === 'arrowleft' || k === 'arrowdown' || k === 'arrowright' || k === 'e')) getOutOfTerminalCar();
   // E sits down on a nearby chair or couch, or stands up from one.
   // The Sit down button does the same for touch. In the prologue,
   // before the call, E near the couch sits him on it the prologue way
