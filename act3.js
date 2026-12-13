@@ -10,7 +10,7 @@ import { runHoldQTE, dismissQTE } from './qte.js';
 import { showActionBanner, hideActionBanner, flashScreen, dist2D, makeActionMarker, showBriefing, makePedestrian, updatePedestrian, attachObstacles, separateCrowd } from './action.js';
 import { makeRiggedPerson, onCrowdReady } from './crowd.js';
 import { grantPayout } from './economy.js';
-import { moveDelta, applyPlayerPresence, beginPlayerFrame, setPlayerPos, getPlayerPos, resolveMove, addBoxCollider, getAvatar, setAvatarPose, buildCar } from './player.js';
+import { moveDelta, applyPlayerPresence, beginPlayerFrame, setPlayerPos, getPlayerPos, resolveMove, addBoxCollider, getAvatar, setAvatarPose, buildCar, beginClimbCamera, endClimbCamera, frameClimbCamera } from './player.js';
 import { concreteTex, asphaltTex, brickTex, woodTex, metalTex, steelTex, glassTex, cabinGlassTex, fabricTex, carpetTex, plasterTex, roofTex, tileTex, paintTex } from './textures.js';
 // THE LAST SIGNAL - Act III: The Human Signal - 3D prototype
 // Chapters from the script (short original dialogue in its spirit; no long
@@ -56,7 +56,7 @@ const state = {
 const OBJ = {
   1: ['Reach the MTA Rail Control Center terminal: walk to the terminal and click it', 'Decide how to fix the EBS virus - and seal the choice: pick a choice', 'The choice stays sealed until the end'],
   2: ['Stand before Judge Ellsworth: walk to the judge', 'Hear the sentence - and what comes with it: watch the hearing'],
-  3: ['Step inside the police bus: walk to the rear doors - they slide open', 'When they come for you, click the van doors - then run: move with WASD or the on-screen pad', 'Cross the rooftop - down the fire escape to the SUV: climb with press and hold, then run to the SUV'],
+  3: ['Step inside the police bus: walk to the rear doors - they slide open', 'When they come for you, click the van doors - then run: move with WASD or the on-screen pad', 'Cross the rooftop - down the fire escape to the SUV: climb with press and hold, hold S or CLIMB DOWN to climb back down the ladder, then run to the SUV'],
   4: ['Meet Owen Marsh and the ex-city workers: click Owen Marsh', 'See the files, the witnesses, the evidence: click the evidence', 'Agree the plan: the Attorney General\u2019s press conference, 9 AM - pick a choice'],
   5: ['Step up to the podium: walk to the podium and click it', 'Tell the city the truth - and hand over the folder: pick a choice'],
   6: ['One month later: City Hall steps', 'Dawn on the Williamsburg Bridge - the ending is revealed']
@@ -478,7 +478,7 @@ function resetView() {
   // descent, so Reset never leaves the player seated, lying or hanging
   // on a ladder while the view jumps back to the chapter start.
   if (courtSeated || cotLying) a3StandUpSeat();
-  if (a3Climb || a3Descent) { a3Climb = null; a3Descent = null; a3ClimbHolding = false; a3HideClimbBtn(); }
+  if (a3Climb || a3Descent) { a3Climb = null; a3Descent = null; a3ClimbHolding = false; a3HideClimbBtn(); try { endClimbCamera(); } catch (e) { /* ignore */ } }
   // Reset view pressed mid-escape (rooftop or SUV leg): the view jumps
   // back to the street, so the escape must come back with it - back to
   // the ladder run (phase 1). Left alone the player stands on the
@@ -567,16 +567,24 @@ function a3ClimbBtnGet() {
 function a3ShowClimbBtn(show) {
   const b = a3ClimbBtnGet();
   b.style.display = show ? '' : 'none';
-  if (show) b.textContent = a3AtFireTrigger() ? 'CLIMB DOWN (hold)' : 'CLIMB (hold)';
+  if (show) b.textContent = (a3AtFireTrigger() || a3AtLadderTopTrigger() || (a3Climb && a3Climb.down)) ? 'CLIMB DOWN (hold)' : 'CLIMB (hold)';
 }
 function a3HideClimbBtn() { const b = a3ClimbBtnGet(); b.style.display = 'none'; }
 // A climb press: hold to climb the ladder, or a single press to start
 // the fire-escape descent. Only at a trigger; elsewhere it does nothing.
 function a3ClimbPress(down) {
   if (!actActive) return;
-  if (a3AtLadderTrigger()) {
+  if (a3AtLadderTopTrigger()) {
+    // Rooftop ladder top: hold to climb back down rung by rung.
+    a3ClimbHolding = down;
+    if (down) startLadderDescend();
+  } else if (a3AtLadderTrigger()) {
     a3ClimbHolding = down;
     if (down) startClimb();
+  } else if (a3Climb) {
+    // Mid-climb the button keeps working whichever way he is going:
+    // hold to keep climbing up, or to keep descending on a climb down.
+    a3ClimbHolding = down;
   } else if (a3AtFireTrigger()) {
     if (down) startDescent();
   }
@@ -588,7 +596,7 @@ document.addEventListener('keydown', e => {
   if (e.repeat) return;
   const k = e.key.toLowerCase();
   if (k === 'c') {
-    if (!a3AtLadderTrigger() && !a3AtFireTrigger()) return;
+    if (!a3AtLadderTrigger() && !a3AtLadderTopTrigger() && !a3AtFireTrigger() && !a3Climb && !a3Descent) return;
     e.stopPropagation(); e.preventDefault();
     a3ClimbPress(true);
   } else if (k === 'e') {
@@ -602,11 +610,11 @@ document.addEventListener('keyup', e => {
 canvas.addEventListener('pointerdown', e => {
   if (!actActive) return;
   if (e.pointerType === 'mouse' && e.button === 2) {
-    if (a3AtLadderTrigger() || a3AtFireTrigger()) { e.preventDefault(); a3ClimbPress(true); }
+    if (a3AtLadderTrigger() || a3AtLadderTopTrigger() || a3AtFireTrigger() || a3Climb) { e.preventDefault(); a3ClimbPress(true); }
   }
 });
 canvas.addEventListener('contextmenu', e => {
-  if (a3AtLadderTrigger() || a3AtFireTrigger()) e.preventDefault();
+  if (a3AtLadderTrigger() || a3AtLadderTopTrigger() || a3AtFireTrigger() || a3Climb) e.preventDefault();
 });
 addEventListener('pointerup', e => {
   if (e.pointerType === 'mouse' && e.button === 2) a3ClimbHolding = false;
@@ -1714,11 +1722,14 @@ function endEscapeAction() {
 // ---------- Visible climb and descent: ladder up, fire escape down ----------
 // The ladder and the fire escape are climbed and walked, rung by rung
 // and step by step, never teleported. The climb is hold-to-climb: hold
-// C, right-click, or the CLIMB button to climb, release to pause (the
-// progress drains slowly). The descent plays through once started.
+// C, right-click, or the CLIMB button to climb up, hold S, the down
+// arrow, or CLIMB DOWN to climb back down, release to rest on the
+// ladder where he grips (no sliding, no teleport). The fire-escape
+// descent plays through once started. While climbing either way the
+// camera frames him side-on so the climb is watched, not guessed.
 // The avatar's hands and feet move rung by rung from the Ara rig, and
 // the sneakers are re-seated on the feet after each pose change.
-let a3Climb = null; // { k } climb progress 0..1, null when not climbing
+let a3Climb = null; // { k, down } climb progress 0..1, down = climbing back down, null when not climbing
 let a3Descent = null; // { t } descent time 0..2.5, null when not descending
 let a3ClimbHolding = false; // C key, right-click or CLIMB button held
 let a3ClimbBones = null; // cached avatar bones for the climb pose
@@ -1822,28 +1833,76 @@ function a3DescentPath(t) {
   const u = (t - 2.125) / 0.375;
   return { x: 1.5, y: 0.64 * (1 - u), z: 1.1 + u * 0.4 };
 }
+// Triggers read the player position, not the camera: while climbing
+// the camera sits side-on framing him, metres from the ladder, and a
+// camera-based trigger would refuse the next hold.
+function a3PlayerXZ() {
+  const pp = getPlayerPos();
+  return pp || { x: camera.position.x, z: camera.position.z };
+}
 function a3AtLadderTrigger() {
-  return state.chapter === 3 && state.escapeStep === 1 && escapePhase === 1 && dist2D(camera.position.x, camera.position.z, -4, -2) < 1.3;
+  const pp = a3PlayerXZ();
+  return state.chapter === 3 && state.escapeStep === 1 && escapePhase === 1 && dist2D(pp.x, pp.z, -4, -2) < 1.3;
+}
+function a3AtLadderTopTrigger() {
+  const pp = a3PlayerXZ();
+  return state.chapter === 3 && state.escapeStep === 2 && escapePhase === 2 && dist2D(pp.x, pp.z, -4, -4) < 1.4;
 }
 function a3AtFireTrigger() {
-  return state.chapter === 3 && state.escapeStep === 2 && escapePhase === 2 && dist2D(camera.position.x, camera.position.z, 1.5, -2) < 1.3;
+  const pp = a3PlayerXZ();
+  return state.chapter === 3 && state.escapeStep === 2 && escapePhase === 2 && dist2D(pp.x, pp.z, 1.5, -2) < 1.3;
 }
 function startClimb() {
   // Start (or resume) the ladder climb. Only from the ladder trigger;
   // from far away the click fallback toasts instead of teleporting.
   if (!a3AtLadderTrigger() && !a3Climb) return false;
-  if (!a3Climb) a3Climb = { k: 0 };
+  if (!a3Climb) a3Climb = { k: 0, down: false };
+  try { beginClimbCamera(); } catch (e) { /* camera is best effort */ }
   return true;
+}
+function startLadderDescend() {
+  // Climb back down from the rooftop ladder top, rung by rung.
+  if (!a3AtLadderTopTrigger() && !a3Climb) return false;
+  if (!a3Climb) {
+    a3Climb = { k: 1, down: true };
+    try { showActionBanner('Climbing back down - keep holding S, the down arrow, or CLIMB DOWN. Release to rest on the ladder.'); } catch (e) { /* banner is best effort */ }
+  }
+  try { beginClimbCamera(); } catch (e) { /* camera is best effort */ }
+  a3ShowClimbBtn(true);
+  return true;
+}
+// Back on the street after a controlled climb down: the escape is at
+// the ladder run again, markers and barriers restored, player at the
+// ladder foot, free to climb up again. Nothing teleports.
+function a3LadderBackOnStreet() {
+  a3Climb = null; escapeClimbing = false;
+  try { endClimbCamera(); } catch (e) { /* ignore */ }
+  escapePhase = 1; state.escapeStep = 1; escapeInvuln = 0;
+  camY = 2.4; // chapter 3 street view height
+  try { setPlayerPos(-4, -2); } catch (e) { /* ignore */ }
+  camera.position.set(-4, camY, -2);
+  if (escapeMarkers.ladder) escapeMarkers.ladder.visible = true;
+  if (escapeMarkers.fire) escapeMarkers.fire.visible = false;
+  if (escapeMarkers.suv) escapeMarkers.suv.visible = false;
+  for (const b of escapeBarriers) b.mesh.visible = true;
+  if (escapeLight) escapeLight.intensity = 0;
+  if (escapeBeam) escapeBeam.visible = false;
+  if (rooftopHit) rooftopHit.visible = true;
+  setObjectives(2);
+  a3ShowClimbBtn(true);
+  try { showActionBanner('Back on the street. Hold C, right-click, or CLIMB at the ladder to climb up again.'); } catch (e) { /* banner is best effort */ }
 }
 function startDescent() {
   // Start the fire-escape descent. Only from the fire-escape trigger.
   if (!a3AtFireTrigger() && !a3Descent) return false;
   if (!a3Descent) a3Descent = { t: 0 };
+  try { beginClimbCamera(); } catch (e) { /* camera is best effort */ }
   return true;
 }
 function a3CancelClimbDescent() {
   a3Climb = null; a3Descent = null; a3ClimbHolding = false;
   escapeClimbing = false;
+  try { endClimbCamera(); } catch (e) { /* ignore */ }
 }
 function updateEscapeAction(dt) {
   if (!escapeActionActive || escapeClimbing) return;
@@ -1882,7 +1941,7 @@ function updateEscapeAction(dt) {
         // to climb, rung by rung. The climb completion (in the animate
         // loop) calls escapeStep('rooftop', true); the sync block above
         // then moves the action to phase 2.
-        try { showActionBanner('At the ladder - hold C, right-click, or hold CLIMB to climb up.'); } catch (e) { /* ignore */ }
+        try { showActionBanner('At the ladder - hold C, right-click, or hold CLIMB to climb up. Hold S or the down arrow to climb back down.'); } catch (e) { /* ignore */ }
         a3ShowClimbBtn(true);
       }
     } else if (escapePhase === 2) {
@@ -1899,6 +1958,11 @@ function updateEscapeAction(dt) {
       }
       const dist = dist2D(camera.position.x, camera.position.z, 1.5, -2);
       try { showActionBanner('Across the rooftop - stay out of the searchlight, reach the FIRE ESCAPE - ' + Math.max(0, Math.ceil(dist)) + ' m.'); } catch (e) { /* ignore */ }
+      if (a3AtLadderTopTrigger() && !a3Climb) {
+        // At the ladder top: he can climb back down rung by rung.
+        try { showActionBanner('At the ladder top - hold S, the down arrow, or CLIMB DOWN to climb back down.'); } catch (e) { /* ignore */ }
+        a3ShowClimbBtn(true);
+      }
       if (dist < 1.3 && !a3Descent) {
         // At the fire escape: press C, right-click, or tap the fire
         // escape to walk down, step by step. The descent completion (in
@@ -2604,24 +2668,40 @@ function animate() {
     // Visible climb and descent: while the player climbs the ladder or
     // walks down the fire escape, the path drives the position (no WASD
     // movement, no teleport), and the avatar pose follows the rungs and
-    // the steps. The climb advances only while held (C, right-click or
-    // the CLIMB button); release and it slides back down. The descent
-    // plays through once started.
+    // the steps. Holding C, right-click or CLIMB climbs up; holding S,
+    // the down arrow or CLIMB DOWN climbs back down; releasing rests
+    // him on the ladder where he grips, no sliding. The fire-escape
+    // descent plays through once started.
     a3PathPos = null; a3PathGroundY = 0; a3PathEyeY = camY; a3PathMoving = false; a3PathRung = 0;
+    if (!a3Climb && !a3Descent && a3AtLadderTopTrigger() && (keys['s'] || keys['arrowdown'])) {
+      startLadderDescend();
+      a3ClimbHolding = false;
+    }
     if (a3Climb) {
       escapeClimbing = true;
-      if (a3ClimbHolding) a3Climb.k = Math.min(1, a3Climb.k + dt / 3.2);
-      else a3Climb.k = Math.max(0, a3Climb.k - dt / 6.4);
+      const descendHeld = keys['s'] || keys['arrowdown'] || (a3Climb.down && a3ClimbHolding);
+      if (descendHeld) a3Climb.k = Math.max(0, a3Climb.k - dt / 3.2);
+      else if (a3ClimbHolding) a3Climb.k = Math.min(1, a3Climb.k + dt / 3.2);
       a3PathPos = a3ClimbPath(a3Climb.k);
       a3PathGroundY = a3PathPos.y; a3PathEyeY = a3PathPos.y + camY; a3PathRung = a3PathPos.rung;
       camera.position.x = a3PathPos.x; camera.position.z = a3PathPos.z;
-      if (a3Climb.k >= 1) {
+      try { setPlayerPos(a3PathPos.x, a3PathPos.z); } catch (e) { /* ignore */ }
+      if (a3Climb.k >= 1 && !a3Climb.down) {
         a3Climb = null; escapeClimbing = false;
         a3HideClimbBtn();
+        try { endClimbCamera(); } catch (e) { /* ignore */ }
         escapeStep('rooftop', true);
-      } else if (a3Climb.k <= 0 && !a3ClimbHolding) {
+      } else if (a3Climb.k >= 1 && a3Climb.down && a3ClimbHolding && !keys['s'] && !keys['arrowdown']) {
+        // CLIMB held at the top without descending: stay on the roof.
         a3Climb = null; escapeClimbing = false;
-        a3HideClimbBtn();
+        try { endClimbCamera(); } catch (e) { /* ignore */ }
+        a3ShowClimbBtn(true);
+      } else if (a3Climb.k <= 0 && a3Climb.down) {
+        a3LadderBackOnStreet();
+      } else if (a3Climb.k <= 0 && !a3ClimbHolding && !descendHeld) {
+        a3Climb = null; escapeClimbing = false;
+        try { endClimbCamera(); } catch (e) { /* ignore */ }
+        a3ShowClimbBtn(true);
       }
     } else if (a3Descent) {
       a3Descent.t += dt;
@@ -2631,6 +2711,7 @@ function animate() {
       if (a3Descent.t >= 2.5) {
         a3Descent = null;
         a3HideClimbBtn();
+        try { endClimbCamera(); } catch (e) { /* ignore */ }
         setPlayerPos(1.5, 1.5);
         if (escapeActionActive && escapePhase === 2) {
           escapePhase = 3;
@@ -2727,7 +2808,7 @@ function animate() {
   updateSpeakingGestures(t); // speaking bob, nod, lean and turn (no-op with no speaker)
   // Sound: footsteps while moving, heartbeat and score tension by chapter.
   // The escape is the tense one: sirens, engine, a fast heartbeat.
-  const moving = keys['w'] || keys['a'] || keys['s'] || keys['d'] || keys['arrowup'] || keys['arrowleft'] || keys['arrowdown'] || keys['arrowright'];
+  const moving = keys['w'] || keys['a'] || keys['s'] || keys['d'] || keys['arrowup'] || keys['arrowleft'] || keys['arrowdown'] || keys['arrowright'] || ((a3Climb || a3Descent) && (a3ClimbHolding || keys['s'] || keys['arrowdown']));
   let tension = 0.2, hb = 0;
   if (state.chapter === 1) tension = 0.3;
   if (state.chapter === 2) tension = 0.25;
@@ -2774,6 +2855,16 @@ function animate() {
       if (rig) {
         if (a3Climb) { rig.rotation.y = Math.PI; a3ClimbPose(a3PathRung); a3SeatSneakers(); }
         else if (a3Descent) { rig.rotation.y = 0; }
+      }
+      // Frame the climb side-on: body, hands and feet on the rungs or
+      // the stairs clearly visible, following him up and down, with
+      // no manual camera change. Dragging orbits around him
+      // (state.yaw is the orbit offset), so he is never lost.
+      // Only while the climb is still running: on the completion
+      // frame the pre-climb view has just been restored, and framing
+      // again would lift it straight back to second view.
+      if (a3Climb || a3Descent) {
+        try { frameClimbCamera(camera, a3PathPos.x, a3PathPos.y, a3PathPos.z, state.yaw, 1); } catch (e) { /* climb camera is best effort */ }
       }
     }
   }
