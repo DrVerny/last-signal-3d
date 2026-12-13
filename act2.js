@@ -6095,6 +6095,24 @@ function toggleDriveView(ev) {
 // On-screen drive controls: GAS and BRAKE pedals (hold), a View button,
 // a Horn button (H), and a Skip button. The pedals sit bottom-right,
 // pad on the left and the camera buttons.
+// Gear indicator on the drive HUD: D driving forward, R only in
+// deliberate reverse, N stopped. He reported the car reversing
+// after entering the lane with no way to see the gear, so the gear
+// is always on screen while driving, next to the pedals.
+function driveGearLabel(speed, gear) {
+  if (speed < -0.05 || (gear && gear.reversing && speed <= 0.05)) return 'R';
+  if (speed > 0.05) return 'D';
+  return 'N';
+}
+function updateDriveGearIndicator(speed, gear) {
+  try {
+    const el = document.getElementById('driveGearIndicator');
+    if (!el) return;
+    const label = driveGearLabel(speed, gear);
+    if (el.textContent !== label) el.textContent = label;
+    el.style.background = label === 'R' ? '#8a2a2a' : (label === 'D' ? '#2e7a4a' : '#3a4046');
+  } catch (e) { /* indicator is best effort */ }
+}
 function showDriveControls() {
   if (!driveControlsEl) {
     driveControlsEl = document.createElement('div');
@@ -6105,6 +6123,7 @@ function showDriveControls() {
       + '<button id="driveBrakeBtn" type="button" style="position:absolute;right:132px;bottom:180px;width:80px;height:80px;border-radius:50%;background:#8a2a2a;color:#fff;font-size:14px;font-weight:bold;border:3px solid #b04a4a;pointer-events:auto;touch-action:none;">BRAKE</button>'
       + '<button id="driveViewBtn" type="button" style="position:absolute;right:18px;top:120px;padding:10px 14px;font-size:14px;font-weight:bold;background:#22303a;color:#e8eef2;border:1px solid #3a4a58;border-radius:8px;pointer-events:auto;">View: 3rd person (C)</button>'
       + '<button id="driveHornBtn" type="button" style="position:absolute;right:18px;top:176px;padding:10px 14px;font-size:14px;font-weight:bold;background:#22303a;color:#e8eef2;border:1px solid #3a4a58;border-radius:8px;pointer-events:auto;">Horn (H)</button>'
+      + '<div id="driveGearIndicator" style="position:absolute;right:132px;bottom:282px;width:64px;height:64px;border-radius:12px;background:#3a4046;color:#fff;font-size:34px;font-weight:bold;border:3px solid #e8eef2;display:flex;align-items:center;justify-content:center;pointer-events:none;">N</div>'
       + '<button id="driveSkipBtn" type="button" style="position:absolute;right:18px;top:64px;padding:10px 14px;font-size:14px;background:#22303a;color:#e8eef2;border:1px solid #3a4a58;border-radius:8px;pointer-events:auto;">Skip drive</button>';
     document.body.appendChild(driveControlsEl);
     const hold = (el, on, off) => {
@@ -6244,7 +6263,15 @@ function prepareJoinRoad(toKey, car, gate, dir, parent) {
     host.updateMatrixWorld(true);
     car.updateWorldMatrix(true, false);
     const crossing = host.localToWorld(new THREE.Vector3(gate.x, 0, gate.z + dir * 2.3));
-    const forward = new THREE.Vector3(0, 0, 1).applyQuaternion(car.getWorldQuaternion(new THREE.Quaternion()));
+    // The road runs out through the gate, in the gate direction,
+    // never in the direction the parked car happens to face. In
+    // the lots the car parks facing the building with the gate
+    // behind it and turns to face the gate before driving out;
+    // placing the road by the parked facing put the road running
+    // back into the lot, so at the lane join the car snapped 180
+    // degrees and travelled in reverse (user 2026-12-13: "the car
+    // rotates 180 and started reversing" after entering the lane).
+    const forward = new THREE.Vector3(0, 0, dir).applyQuaternion(host.getWorldQuaternion(new THREE.Quaternion()));
     forward.y = 0;
     if (forward.lengthSq() < 0.01) forward.set(0, 0, dir);
     forward.normalize();
@@ -6652,7 +6679,7 @@ function updateLotExitDrive(dt, t) {
     lotExitSpeed = 0;
     try {
       lotExitCar.position.set(lotExitX, 0, lotExitZ);
-      lotExitCar.rotation.y = lotExitYaw;
+      lotExitCar.rotation.set(0, lotExitYaw, 0);
       positionDriveCamera(camera, lotExitCar, lotExitView, state.yaw, state.pitch);
     } catch (e) { /* car and camera are best effort */ }
     if (k >= 1) {
@@ -6673,6 +6700,7 @@ function updateLotExitDrive(dt, t) {
   const brake = lotExitKeys['s'] || lotExitKeys['arrowdown'] || drivePedalBrake;
   const steer = ((lotExitKeys['d'] || lotExitKeys['arrowright']) ? 1 : 0) - ((lotExitKeys['a'] || lotExitKeys['arrowleft']) ? 1 : 0);
   lotExitSpeed = driveSpeedStep(lotExitSpeed, gas, brake, dt, LOT_EXIT_MAX_SPEED, LOT_EXIT_REVERSE_MAX, 0, lotExitGear);
+  updateDriveGearIndicator(lotExitSpeed, lotExitGear);
   closeCarDoors(lotExitCar); // the door stays shut for the whole drive
   // Steering turns the car: D is always screen-right, and reversing
   // flips the sense, like a real car. No creep in the lot: the car
@@ -6702,7 +6730,7 @@ function updateLotExitDrive(dt, t) {
   if (resolved.hit && lotExitX === prevX && lotExitZ === prevZ) lotExitSpeed = 0;
   try {
     lotExitCar.position.set(lotExitX, 0, lotExitZ);
-    lotExitCar.rotation.y = lotExitYaw;
+    lotExitCar.rotation.set(0, lotExitYaw, 0);
   } catch (e) { /* car is best effort */ }
   // Camera: chase behind the car, or in-car from the driver's seat.
   try { positionDriveCamera(camera, lotExitCar, lotExitView, state.yaw, state.pitch); } catch (e) { /* camera is best effort */ }
@@ -6748,9 +6776,15 @@ function finishLotExitDrive(opts) {
   const toKey = lotExitToKey, onArrive = lotExitOnArrive;
   const wasRental = lotExitIsRental;
   const car = lotExitCar;
-  const speed = lotExitSpeed;
+  // Joining the lane is always forward, nose first with traffic:
+  // a reverse carried through the gate (backing out, or a brake
+  // hold that selected reverse) must not become reverse travel
+  // on the road. Speed carries over as forward speed and the
+  // gear starts in D; reversing on the road takes a fresh
+  // deliberate hold BRAKE at a standstill.
+  const speed = Math.abs(lotExitSpeed);
   const heldKeys = { ...lotExitKeys };
-  const gear = { ...lotExitGear };
+  const gear = { brakeDown: !!(drivePedalBrake || heldKeys['s'] || heldKeys['arrowdown']), reversing: false, stopped: false, pressAtStop: false, brakeHold: 0 };
   const view = lotExitView;
   const continuous = !o.skip && lotExitRoadPrepared && !!car;
   endLotExitPhase(continuous);
@@ -6979,7 +7013,7 @@ function beginLotEntryDrive(toKey, onArrive, opts) {
   try { showDriveControls(); } catch (e) { /* controls are best effort */ }
   try { hideDriveHood(); } catch (e) { /* hood is best effort */ }
   const destName = place ? place.name : 'your destination';
-  try { showActionBanner('Park in front of the ' + destName + ' - drive into the green PARK HERE spot. Hold W to drive, A/D to steer, S to reverse. H to honk, Esc or Skip to park at once.'); } catch (e) { /* banner is best effort */ }
+  try { showActionBanner('Park in front of the ' + destName + ' - drive into the green PARK HERE spot. Hold GAS (or W) to drive forward, A/D or the arrow keys to steer, BRAKE (or S) to brake, hold BRAKE at a stop to reverse. Gear shows by the pedals: D forward, N stopped, R reverse. H to honk, Esc or Skip to park at once.'); } catch (e) { /* banner is best effort */ }
   try { toast('Drive in and park the car yourself - stop inside the green PARK HERE spot.'); } catch (e) { /* toast is best effort */ }
 }
 function updateLotEntryDrive(dt, t) {
@@ -6991,6 +7025,7 @@ function updateLotEntryDrive(dt, t) {
   const brake = lotEntryKeys['s'] || lotEntryKeys['arrowdown'] || drivePedalBrake;
   const steer = ((lotEntryKeys['d'] || lotEntryKeys['arrowright']) ? 1 : 0) - ((lotEntryKeys['a'] || lotEntryKeys['arrowleft']) ? 1 : 0);
   lotEntrySpeed = driveSpeedStep(lotEntrySpeed, gas, brake, dt, LOT_ENTRY_MAX_SPEED, LOT_ENTRY_REVERSE_MAX, 0, lotEntryGear);
+  updateDriveGearIndicator(lotEntrySpeed, lotEntryGear);
   closeCarDoors(lotEntryCar);
   // Steering turns the car: D is always screen-right, and reversing
   // flips the sense, like a real car. No creep in the lot: the car
@@ -7013,7 +7048,7 @@ function updateLotEntryDrive(dt, t) {
   if (resolved.hit && lotEntryX === prevX && lotEntryZ === prevZ) lotEntrySpeed = 0;
   try {
     lotEntryCar.position.set(lotEntryX, 0, lotEntryZ);
-    lotEntryCar.rotation.y = lotEntryYaw;
+    lotEntryCar.rotation.set(0, lotEntryYaw, 0);
   } catch (e) { /* car is best effort */ }
   // Camera: chase behind the car, or in-car from the driver's seat.
   try { positionDriveCamera(camera, lotEntryCar, lotEntryView, state.yaw, state.pitch); } catch (e) { /* camera is best effort */ }
@@ -7253,6 +7288,10 @@ function startTravelDrive(toKey, onArrive, opts) {
       // seated in it exactly as he was at the gate.
       driveCar = o.car;
       travelGroup.attach(driveCar);
+      try {
+        const joinEuler = new THREE.Euler().setFromQuaternion(driveCar.quaternion, 'YXZ');
+        driveCar.rotation.set(0, joinEuler.y, 0);
+      } catch (e) { /* heading normalize is best effort */ }
       driveCar.position.y = 0;
       driveCarX = driveCar.position.x;
       const driver = getAvatar();
@@ -7296,8 +7335,8 @@ function startTravelDrive(toKey, onArrive, opts) {
   // W is gas, S is brake then reverse, A/D steer left/right, C switches
   // the camera view, Escape (or the Skip button) arrives at once. The
   // on-screen GAS and BRAKE pedals do the same on touch.
-  driveSpeed = continuous && isFinite(o.speed) ? o.speed : DRIVE_CREEP_SPEED;
-  driveGear = continuous && o.gear ? { brakeDown: !!o.gear.brakeDown, reversing: !!o.gear.reversing, stopped: !!o.gear.stopped } : newDriveGear();
+  driveSpeed = continuous && isFinite(o.speed) ? Math.abs(o.speed) : DRIVE_CREEP_SPEED;
+  driveGear = continuous && o.gear ? { brakeDown: !!o.gear.brakeDown, reversing: false, stopped: false, pressAtStop: false, brakeHold: 0 } : newDriveGear();
   if (driveCar) closeCarDoors(driveCar); // the road drive starts with the door fully shut
   try { setThirdPerson(true); } catch (e) { /* camera state is best effort */ }
   driveView = continuous && o.view ? o.view : getDriveCameraView();
@@ -7346,8 +7385,8 @@ function updateDriveBanner() {
   const left = Math.max(0, Math.round(travelMiles - travelDrivenMiles));
   if (left === travelLastMilesShown) return;
   travelLastMilesShown = left;
-  if (travelRental) showActionBanner('Driving the rental car to the water facility - ' + left + ' miles to go. Hold W to drive, S to brake or reverse, A/D to steer, C to switch view, H to honk, Esc or Skip to arrive.');
-  else showActionBanner('Driving your ' + car.name + ' to ' + to.name + ' - ' + left + ' miles to go. Hold W to drive, S to brake or reverse, A/D to steer, C to switch view, H to honk, Esc or Skip to arrive.');
+  if (travelRental) showActionBanner('Driving the rental car to the water facility - ' + left + ' miles to go. Hold GAS (or W) to drive forward, A/D or the arrow keys to steer, BRAKE (or S) to brake, hold BRAKE at a stop to reverse. Gear shows by the pedals: D forward, N stopped, R reverse. C to switch view, H to honk, Esc or Skip to arrive.');
+  else showActionBanner('Driving your ' + car.name + ' to ' + to.name + ' - ' + left + ' miles to go. Hold GAS (or W) to drive forward, A/D or the arrow keys to steer, BRAKE (or S) to brake, hold BRAKE at a stop to reverse. Gear shows by the pedals: D forward, N stopped, R reverse. C to switch view, H to honk, Esc or Skip to arrive.');
 }
 function endTravelDrive(fromSkip) {
   if (!travelActive) return;
@@ -7469,6 +7508,7 @@ function updateTravelDrive(dt, t) {
   const brake = driveKeys['s'] || driveKeys['arrowdown'] || drivePedalBrake;
   const steer = ((driveKeys['d'] || driveKeys['arrowright']) ? 1 : 0) - ((driveKeys['a'] || driveKeys['arrowleft']) ? 1 : 0);
   driveSpeed = driveSpeedStep(driveSpeed, gas, brake, dt, DRIVE_MAX_SPEED, DRIVE_REVERSE_MAX, DRIVE_CREEP_SPEED, driveGear);
+  updateDriveGearIndicator(driveSpeed, driveGear);
   if (driveCar) closeCarDoors(driveCar); // never hangs open on the road
   // Steering: slide the car across the road, clamped to the driving
   // area so it stays on the asphalt. The car keeps its lane when
@@ -7524,7 +7564,13 @@ function updateTravelDrive(dt, t) {
     if (driveCar.position.z < -DRIVE_ROAD_LEN + 10.01 && driveSpeed > 0) driveCar.position.z += DRIVE_ROAD_LEN;
     if (fwdMetres > 0) travelDrivenMiles += fwdMetres * travelMilesPerMetre;
     // Nose tips toward the steering direction, so the steer reads.
-    driveCar.rotation.y = Math.PI - steer * 0.12;
+    // Set the whole Euler, never rotation.y alone: attach() at the
+    // lane join decomposes the car matrix into an equivalent Euler
+    // (PI, 0, PI), so writing only rotation.y = PI produced
+    // (PI, PI, PI), an identity rotation. The car flipped 180
+    // degrees entering the lane and travelled rear-first while
+    // the speed and gear said forward (user 2026-12-13).
+    driveCar.rotation.set(0, Math.PI - steer * 0.12, 0);
     positionDriveCamera(camera, driveCar, driveView, state.yaw, state.pitch);
     clampDriveCameraToRoad(driveCar);
     if (driveCar.position.z < -42) finishJoinRoad();
