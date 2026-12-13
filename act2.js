@@ -10,7 +10,7 @@ import { initZamaUI } from './zama.js';
 import { showActionBanner, hideActionBanner, showTrekGuide, hideTrekGuide, updateTrekGuide, flashScreen, dist2D, makeActionMarker, showBriefing, makePedestrian, updatePedestrian, makeCrowd, makePedestrianGroup, attachObstacles, separateCrowd } from './action.js';
 import { makeRiggedPerson, updateRiggedPerson, getCrowdModels, onCrowdReady, applyLook, atlasImageReady } from './crowd.js';
 import { grantPayout, openStore, getEquippedCarDef, getBalance, moneyFmt, spendMoney, getFuel, consumeFuelMiles } from './economy.js';
-import { moveDelta, applyPlayerPresence, beginPlayerFrame, setPlayerPos, getPlayerPos, buildCar, buildPlayerCar, hasKey, giveKey, getAvatar, setAvatarPose, detachAvatar, getZoom, setThirdPerson, resolveMove, addBoxCollider, clearPinchPointers } from './player.js';
+import { moveDelta, applyPlayerPresence, beginPlayerFrame, setPlayerPos, getPlayerPos, buildCar, buildPlayerCar, hasKey, giveKey, getAvatar, setAvatarPose, detachAvatar, getZoom, setThirdPerson, isThirdPerson, positionDriveCamera, resolveMove, addBoxCollider, clearPinchPointers } from './player.js';
 import { buildAstoriaReal } from './astoria.js';
 // THE LAST SIGNAL - Act II: City of Wires - 3D prototype
 // Three missions from the script (short original dialogue in its spirit;
@@ -428,6 +428,15 @@ const hemi = new THREE.HemisphereLight(0x9db8d4, 0x2a2418, 0.5); scene.add(hemi)
 const sun = new THREE.DirectionalLight(0xfff2d8, 1.6); sun.position.set(12, 20, 8);
 sun.castShadow = true; sun.shadow.mapSize.set(1024, 1024); scene.add(sun);
 const moon = new THREE.DirectionalLight(0x8fa8ff, 0.0); moon.position.set(-10, 18, -6); scene.add(moon);
+// One real warm street light that rides over the player at dusk and
+// night. The lamp props themselves only fake their glow (a real
+// point light on every one of the dozens of lamps would sink a
+// phone GPU), so this single light does the actual illuminating of
+// the street, plaza and people around him, wherever he is outdoors:
+// Queensboro Plaza, Astoria, the trek, the drives. Intensity is set
+// by setTimeOfDay; position follows the camera each frame.
+const nightLight = new THREE.PointLight(0xffd9a0, 0, 34, 2);
+nightLight.position.set(0, 6.5, 0); scene.add(nightLight);
 function stdMat(opts) { return new THREE.MeshStandardMaterial(Object.assign({ roughness: 0.8, metalness: 0.05 }, opts)); }
 function box(parent, w, h, d, color, x, y, z, name, matOpts) {
   const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), matOpts ? stdMat(matOpts) : stdMat({ color }));
@@ -962,23 +971,10 @@ function getOutOfParkedCar() {
 // and again on get-out, so the on-foot facing is never affected).
 function updateParkedSeatView() {
   if (!parkedSeat || !parkedSeat.car) return;
-  const car = parkedSeat.car;
-  const pos = new THREE.Vector3();
-  car.getWorldPosition(pos);
-  const q = new THREE.Quaternion();
-  car.getWorldQuaternion(q);
-  const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
-  const side = new THREE.Vector3(-1, 0, 0).applyQuaternion(q);
-  const orbit = state.yaw || 0;
-  const cosO = Math.cos(orbit), sinO = Math.sin(orbit);
-  const dirX = fwd.x * cosO + fwd.z * sinO;
-  const dirZ = -fwd.x * sinO + fwd.z * cosO;
-  const sideX = side.x * cosO + side.z * sinO;
-  const sideZ = -side.x * sinO + side.z * cosO;
-  const camY = Math.max(1.3, Math.min(4.2, 2.0 + (state.pitch || 0) * 1.5));
-  camera.position.set(pos.x - dirX * 4.2 + sideX * 1.2, camY, pos.z - dirZ * 4.2 + sideZ * 1.2);
-  camera.rotation.order = 'YXZ';
-  camera.lookAt(pos.x + dirX * 7, 1.3, pos.z + dirZ * 7);
+  // C toggles the shared first/third-person state. Third person is
+  // the orbit view behind the driver's side; first person is the
+  // seated eye point. Dragging orbits in third person.
+  positionDriveCamera(camera, parkedSeat.car, isThirdPerson() ? 'chase' : 'incar', state.yaw, state.pitch);
 }
 // Swing the car door after a get-out: it opens to about 66 degrees
 // over half a second, holds open for a beat so he sees it, then swings
@@ -1600,7 +1596,7 @@ addEventListener('keydown', e => {
   // Reset and C all dead in the seated branch and the arrival read
   // as frozen. The key is then suppressed (see getOutOfParkedCar),
   // so he stands beside the car until he presses it afresh.
-  if (parkedSeatActive && (k === 'w' || k === 'a' || k === 's' || k === 'd' || k === 'e')) getOutOfParkedCar();
+  if (parkedSeatActive && (k === 'w' || k === 'a' || k === 's' || k === 'd' || k === 'arrowup' || k === 'arrowleft' || k === 'arrowdown' || k === 'arrowright' || k === 'e')) getOutOfParkedCar();
   if (k === 'r') resetView();
 });
 addEventListener('keyup', e => { if (!actActive) return; const k = e.key.toLowerCase(); keys[k] = false; suppressedKeys.delete(k); });
@@ -4320,9 +4316,9 @@ function applyDriveArea(toKey) {
 let travelLamps = [];
 function applyLampState(lamp, mode) {
   const on = (mode === 'day' || mode === 'morning') ? 0 : mode === 'dusk' ? 0.6 : 1;
-  try { lamp.headMat.emissiveIntensity = on * 1.6; } catch (e) { /* ignore */ }
-  try { lamp.glowMat.opacity = on * 0.55; } catch (e) { /* ignore */ }
-  try { lamp.poolMat.opacity = on * 0.22; } catch (e) { /* ignore */ }
+  try { lamp.headMat.emissiveIntensity = on * 1.9; } catch (e) { /* ignore */ }
+  try { lamp.glowMat.opacity = on * 0.75; } catch (e) { /* ignore */ }
+  try { lamp.poolMat.opacity = on * 0.4; } catch (e) { /* ignore */ }
 }
 // A real street lamp: a tapered pole on a base, a curved arm that sweeps
 // out over the road, a cobra-head housing with a glowing underside, a
@@ -4350,9 +4346,9 @@ function makeStreetLight(rotY, poolY) {
   const panel = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.03, 0.62), headMat);
   panel.position.set(0, -0.08, 0); head.add(panel);
   const glowMat = new THREE.SpriteMaterial({ map: GLOW_TEX, color: 0xffe9a8, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false });
-  const glow = new THREE.Sprite(glowMat); glow.scale.set(2.6, 2.6, 1); glow.position.set(0, 4.1, 1.15); g.add(glow);
+  const glow = new THREE.Sprite(glowMat); glow.scale.set(3.6, 3.6, 1); glow.position.set(0, 4.1, 1.15); g.add(glow);
   const poolMat = new THREE.MeshBasicMaterial({ color: 0xffd9a0, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false });
-  const pool = new THREE.Mesh(new THREE.CircleGeometry(2.4, 24), poolMat);
+  const pool = new THREE.Mesh(new THREE.CircleGeometry(3.6, 24), poolMat);
   pool.rotation.x = -Math.PI / 2; pool.position.set(0, poolY === undefined ? 0.06 : poolY, 1.15); g.add(pool);
   g.rotation.y = rotY || 0;
   const lamp = { group: g, headMat, glowMat, poolMat };
@@ -4513,6 +4509,7 @@ function setTimeOfDay(mode) {
     moon.intensity = 0;
     hemi.intensity = 0.6; hemi.color.set(0xbfd8ff); hemi.groundColor.set(0x8a7a5a);
     ambient.intensity = 0.5;
+    nightLight.intensity = 0;
   } else if (mode === 'morning') {
     scene.background.set(0xa8c6e8); // pale morning blue sky
     scene.fog.color.set(0xa8c6e8); scene.fog.density = 0.009;
@@ -4520,6 +4517,7 @@ function setTimeOfDay(mode) {
     moon.intensity = 0;
     hemi.intensity = 0.5; hemi.color.set(0xcfe0f5); hemi.groundColor.set(0x8a7a5a);
     ambient.intensity = 0.42;
+    nightLight.intensity = 0;
   } else if (mode === 'dusk') {
     scene.background.set(0x2a1e33); // dusky purple-orange evening
     scene.fog.color.set(0x2a1e33); scene.fog.density = 0.012;
@@ -4531,15 +4529,21 @@ function setTimeOfDay(mode) {
     // against the lit shops beyond it. Toned down a touch from
     // 0.65/0.4/0.4: the yard read bright and daylike on the live
     // check; the floodlights carry the yard, the fill just lifts it.
-    hemi.intensity = 0.36; hemi.color.set(0x8a6a9a); hemi.groundColor.set(0x3a2a22);
-    ambient.intensity = 0.36;
+    hemi.intensity = 0.44; hemi.color.set(0x8a6a9a); hemi.groundColor.set(0x3a2a22);
+    ambient.intensity = 0.42;
+    nightLight.intensity = 55;
   } else { // night
-    scene.background.set(0x05070a);
-    scene.fog.color.set(0x05070a); scene.fog.density = 0.012;
+    // Night stays night (dark sky, lit windows, lamps on), but the
+    // fill is high enough to walk, drive and record: the old
+    // 0.12 ambient / 0.15 hemi left Queensboro Plaza and Astoria
+    // too dark to see, with the lamps only faking their glow.
+    scene.background.set(0x0a1220);
+    scene.fog.color.set(0x0a1220); scene.fog.density = 0.009;
     sun.intensity = 0.08; sun.color.set(0xfff2d8); sun.position.set(12, 20, 8);
-    moon.intensity = 0.9;
-    hemi.intensity = 0.15; hemi.color.set(0x9db8d4); hemi.groundColor.set(0x2a2418);
-    ambient.intensity = 0.12;
+    moon.intensity = 1.15;
+    hemi.intensity = 0.4; hemi.color.set(0x9db8d4); hemi.groundColor.set(0x2a2418);
+    ambient.intensity = 0.36;
+    nightLight.intensity = 95;
   }
 }
 
@@ -5811,6 +5815,7 @@ function showRealAstoria() {
     astoriaSpawn = built.spawn;
     astoriaCarSpot = built.carSpot;
     for (const m of built.windowMats) travelWindowMats.push(m);
+    for (const l of (built.lamps || [])) { travelLamps.push(l); applyLampState(l, currentTimeMode); }
   }
   mission1.visible = false; mission2.visible = false; mission3.visible = false;
   if (travelGroup) travelGroup.visible = false;
@@ -5927,9 +5932,12 @@ function toggleDriveView() {
   // During the drive-in the entry phase owns the view (same toggle).
   if (lotEntryActive) { toggleLotEntryView(); return; }
   driveView = driveView === 'chase' ? 'incar' : 'chase';
+  try { setThirdPerson(driveView === 'chase'); } catch (e) { /* camera state is best effort */ }
   const b = document.getElementById('driveViewBtn');
   if (b) b.textContent = driveView === 'chase' ? 'View: 3rd person (C)' : 'View: In-car (C)';
-  if (driveView === 'incar') hideDriveHood(); else if (travelActive) showDriveHood();
+  // No hood overlay in either view: third person must show the
+  // whole car and driver, and first person sees the real hood.
+  hideDriveHood();
 }
 // On-screen drive controls: GAS and BRAKE pedals (hold), a View button,
 // a Horn button (H), and a Skip button. The pedals sit bottom-right,
@@ -6028,7 +6036,7 @@ function beginLotExitDrive(toKey, onArrive, opts) {
   lotExitGate = { x: gate.x, z: gate.z, dir: dir, edge: edge };
   lotExitX = startX; lotExitZ = startZ;
   lotExitYaw = car.rotation.y || 0;
-  lotExitSpeed = 0; lotExitView = 'chase';
+  lotExitSpeed = 0; lotExitView = 'chase'; state.yaw = 0; state.pitch = 0; try { setThirdPerson(true); } catch (e) { /* camera state is best effort */ }
   lotExitKeys = {};
   // The gate: two glowing posts and a DRIVE OUT board at the lot
   // edge, so the way out is visible from the driver's seat.
@@ -6054,18 +6062,18 @@ function beginLotExitDrive(toKey, onArrive, opts) {
   lotExitKeyHandler = (e) => {
     if (!lotExitActive) return;
     const k = (e.key || '').toLowerCase();
-    if (k === 'w' || k === 'a' || k === 's' || k === 'd' || k === 'c' || k === 'h' || k === 'm' || k === 'escape') {
+    if (k === 'w' || k === 'a' || k === 's' || k === 'd' || k === 'arrowup' || k === 'arrowleft' || k === 'arrowdown' || k === 'arrowright' || k === 'c' || k === 'h' || k === 'm' || k === 'escape') {
       try { e.stopPropagation(); } catch (err) { /* ignore */ }
       try { e.preventDefault(); } catch (err) { /* ignore */ }
     }
     if (k === 'escape') { finishLotExitDrive(); return; }
     if (k === 'c' && !e.repeat) { toggleLotExitView(); return; }
     if (k === 'h' && !e.repeat) { try { sfxHorn(1); } catch (err) { /* horn is decoration */ } return; }
-    if (k === 'w' || k === 'a' || k === 's' || k === 'd') lotExitKeys[k] = true;
+    if (k === 'w' || k === 'a' || k === 's' || k === 'd' || k === 'arrowup' || k === 'arrowleft' || k === 'arrowdown' || k === 'arrowright') lotExitKeys[k] = true;
   };
   lotExitKeyUpHandler = (e) => {
     const k = (e.key || '').toLowerCase();
-    if (k === 'w' || k === 'a' || k === 's' || k === 'd') lotExitKeys[k] = false;
+    if (k === 'w' || k === 'a' || k === 's' || k === 'd' || k === 'arrowup' || k === 'arrowleft' || k === 'arrowdown' || k === 'arrowright') lotExitKeys[k] = false;
   };
   addEventListener('keydown', lotExitKeyHandler, true);
   addEventListener('keyup', lotExitKeyUpHandler, true);
@@ -6092,9 +6100,9 @@ function updateLotExitDrive(dt, t) {
   // is off, he is on foot again at the lot, and the Map button is
   // still there to pick a destination again.
   if (!parkedSeatActive || !lotExitCar) { cancelLotExitDrive(); return; }
-  const gas = lotExitKeys['w'] || drivePedalGas;
-  const brake = lotExitKeys['s'] || drivePedalBrake;
-  const steer = (lotExitKeys['d'] ? 1 : 0) - (lotExitKeys['a'] ? 1 : 0);
+  const gas = lotExitKeys['w'] || lotExitKeys['arrowup'] || drivePedalGas;
+  const brake = lotExitKeys['s'] || lotExitKeys['arrowdown'] || drivePedalBrake;
+  const steer = ((lotExitKeys['d'] || lotExitKeys['arrowright']) ? 1 : 0) - ((lotExitKeys['a'] || lotExitKeys['arrowleft']) ? 1 : 0);
   if (gas) lotExitSpeed = Math.min(LOT_EXIT_MAX_SPEED, lotExitSpeed + 6 * dt);
   else if (brake) {
     if (lotExitSpeed > 0) lotExitSpeed = Math.max(0, lotExitSpeed - 10 * dt);
@@ -6117,21 +6125,7 @@ function updateLotExitDrive(dt, t) {
     lotExitCar.rotation.y = lotExitYaw;
   } catch (e) { /* car is best effort */ }
   // Camera: chase behind the car, or in-car from the driver's seat.
-  try {
-    const wp = new THREE.Vector3();
-    lotExitCar.getWorldPosition(wp);
-    const q = new THREE.Quaternion();
-    lotExitCar.getWorldQuaternion(q);
-    const wf = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
-    if (lotExitView === 'incar' && (lotExitCar.userData.eyePos || lotExitCar.userData.headPos)) {
-      const head = lotExitCar.localToWorld((lotExitCar.userData.eyePos || lotExitCar.userData.headPos).clone());
-      camera.position.set(head.x, head.y, head.z);
-      camera.lookAt(head.x + wf.x * 20, 1.0, head.z + wf.z * 20);
-    } else {
-      camera.position.set(wp.x - wf.x * 5.5, 2.8, wp.z - wf.z * 5.5);
-      camera.lookAt(wp.x + wf.x * 8, 1.2, wp.z + wf.z * 8);
-    }
-  } catch (e) { /* camera is best effort */ }
+  try { positionDriveCamera(camera, lotExitCar, lotExitView, state.yaw, state.pitch); } catch (e) { /* camera is best effort */ }
   updateDoorSwing(dt);
   if (mission2.visible) { try { updateGuardPatrol(t, dt); } catch (e) { /* guards are best effort */ } }
   // Reached the gate: the lot is behind him, the road takes over.
@@ -6142,6 +6136,7 @@ function updateLotExitDrive(dt, t) {
 }
 function toggleLotExitView() {
   lotExitView = lotExitView === 'chase' ? 'incar' : 'chase';
+  try { setThirdPerson(lotExitView === 'chase'); } catch (e) { /* camera state is best effort */ }
   const b = document.getElementById('driveViewBtn');
   if (b) b.textContent = lotExitView === 'chase' ? 'View: 3rd person (C)' : 'View: In-car (C)';
   hideDriveHood();
@@ -6293,7 +6288,7 @@ function beginLotEntryDrive(toKey, onArrive, opts) {
   lotEntrySpot = spot; lotEntryBounds = bounds;
   lotEntryX = start.x; lotEntryZ = start.z;
   lotEntryYaw = Math.PI;
-  lotEntrySpeed = 0; lotEntryView = 'chase';
+  lotEntrySpeed = 0; lotEntryView = 'chase'; state.yaw = 0; state.pitch = 0; try { setThirdPerson(true); } catch (e) { /* camera state is best effort */ }
   lotEntryKeys = {};
   // The marked spot: the PARK HERE marker at the bay entrance.
   try { lotEntrySpotMesh = buildLotEntryMarker(parent, spot); } catch (e) { lotEntrySpotMesh = null; /* marker is decoration */ }
@@ -6321,18 +6316,18 @@ function beginLotEntryDrive(toKey, onArrive, opts) {
   lotEntryKeyHandler = (e) => {
     if (!lotEntryActive) return;
     const k = (e.key || '').toLowerCase();
-    if (k === 'w' || k === 'a' || k === 's' || k === 'd' || k === 'c' || k === 'h' || k === 'm' || k === 'escape') {
+    if (k === 'w' || k === 'a' || k === 's' || k === 'd' || k === 'arrowup' || k === 'arrowleft' || k === 'arrowdown' || k === 'arrowright' || k === 'c' || k === 'h' || k === 'm' || k === 'escape') {
       try { e.stopPropagation(); } catch (err) { /* ignore */ }
       try { e.preventDefault(); } catch (err) { /* ignore */ }
     }
     if (k === 'escape') { finishLotEntryDrive(true); return; }
     if (k === 'c' && !e.repeat) { toggleLotEntryView(); return; }
     if (k === 'h' && !e.repeat) { try { sfxHorn(1); } catch (err) { /* horn is decoration */ } return; }
-    if (k === 'w' || k === 'a' || k === 's' || k === 'd') lotEntryKeys[k] = true;
+    if (k === 'w' || k === 'a' || k === 's' || k === 'd' || k === 'arrowup' || k === 'arrowleft' || k === 'arrowdown' || k === 'arrowright') lotEntryKeys[k] = true;
   };
   lotEntryKeyUpHandler = (e) => {
     const k = (e.key || '').toLowerCase();
-    if (k === 'w' || k === 'a' || k === 's' || k === 'd') lotEntryKeys[k] = false;
+    if (k === 'w' || k === 'a' || k === 's' || k === 'd' || k === 'arrowup' || k === 'arrowleft' || k === 'arrowdown' || k === 'arrowright') lotEntryKeys[k] = false;
   };
   addEventListener('keydown', lotEntryKeyHandler, true);
   addEventListener('keyup', lotEntryKeyUpHandler, true);
@@ -6348,9 +6343,9 @@ function updateLotEntryDrive(dt, t) {
   // The car is gone: park at once, so the arrival still runs instead
   // of stranding the drive-in with nothing to drive.
   if (!lotEntryCar) { finishLotEntryDrive(true); return; }
-  const gas = lotEntryKeys['w'] || drivePedalGas;
-  const brake = lotEntryKeys['s'] || drivePedalBrake;
-  const steer = (lotEntryKeys['d'] ? 1 : 0) - (lotEntryKeys['a'] ? 1 : 0);
+  const gas = lotEntryKeys['w'] || lotEntryKeys['arrowup'] || drivePedalGas;
+  const brake = lotEntryKeys['s'] || lotEntryKeys['arrowdown'] || drivePedalBrake;
+  const steer = ((lotEntryKeys['d'] || lotEntryKeys['arrowright']) ? 1 : 0) - ((lotEntryKeys['a'] || lotEntryKeys['arrowleft']) ? 1 : 0);
   if (gas) lotEntrySpeed = Math.min(LOT_ENTRY_MAX_SPEED, lotEntrySpeed + 6 * dt);
   else if (brake) {
     if (lotEntrySpeed > 0) lotEntrySpeed = Math.max(0, lotEntrySpeed - 10 * dt);
@@ -6373,21 +6368,7 @@ function updateLotEntryDrive(dt, t) {
     lotEntryCar.rotation.y = lotEntryYaw;
   } catch (e) { /* car is best effort */ }
   // Camera: chase behind the car, or in-car from the driver's seat.
-  try {
-    const wp = new THREE.Vector3();
-    lotEntryCar.getWorldPosition(wp);
-    const q = new THREE.Quaternion();
-    lotEntryCar.getWorldQuaternion(q);
-    const wf = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
-    if (lotEntryView === 'incar' && (lotEntryCar.userData.eyePos || lotEntryCar.userData.headPos)) {
-      const head = lotEntryCar.localToWorld((lotEntryCar.userData.eyePos || lotEntryCar.userData.headPos).clone());
-      camera.position.set(head.x, head.y, head.z);
-      camera.lookAt(head.x + wf.x * 20, 1.0, head.z + wf.z * 20);
-    } else {
-      camera.position.set(wp.x - wf.x * 5.5, 2.8, wp.z - wf.z * 5.5);
-      camera.lookAt(wp.x + wf.x * 8, 1.2, wp.z + wf.z * 8);
-    }
-  } catch (e) { /* camera is best effort */ }
+  try { positionDriveCamera(camera, lotEntryCar, lotEntryView, state.yaw, state.pitch); } catch (e) { /* camera is best effort */ }
   // The yard stays alive while he parks: guards keep walking their
   // patrol, but only once they exist (before the mission starts the
   // line is not built yet, and the patrol must not build it early).
@@ -6402,6 +6383,7 @@ function updateLotEntryDrive(dt, t) {
 }
 function toggleLotEntryView() {
   lotEntryView = lotEntryView === 'chase' ? 'incar' : 'chase';
+  try { setThirdPerson(lotEntryView === 'chase'); } catch (e) { /* camera state is best effort */ }
   const b = document.getElementById('driveViewBtn');
   if (b) b.textContent = lotEntryView === 'chase' ? 'View: 3rd person (C)' : 'View: In-car (C)';
   hideDriveHood();
@@ -6638,16 +6620,15 @@ function startTravelDrive(toKey, onArrive) {
   } catch (e) { driveCar = null; }
   camera.position.set(DRIVE_LANE_X, 1.7, 4);
   state.yaw = 0; state.pitch = 0;
-  showDriveHood();
-  // The hood shows the equipped car name; the rental drive says so.
-  if (travelRental) { const hl = driveHoodEl && driveHoodEl.querySelector('.hood-label'); if (hl) hl.textContent = 'Rental car'; }
+  hideDriveHood();
   updateDriveBanner();
   // Drive controls: no more "any key skips" - the drive is driven now.
   // W is gas, S is brake then reverse, A/D steer left/right, C switches
   // the camera view, Escape (or the Skip button) arrives at once. The
   // on-screen GAS and BRAKE pedals do the same on touch.
-  driveSpeed = DRIVE_CREEP_SPEED; driveView = 'chase';
+  driveSpeed = DRIVE_CREEP_SPEED; driveView = 'chase'; try { setThirdPerson(true); } catch (e) { /* camera state is best effort */ }
   driveKeys.w = driveKeys.a = driveKeys.s = driveKeys.d = false;
+  driveKeys.arrowup = driveKeys.arrowleft = driveKeys.arrowdown = driveKeys.arrowright = false;
   // Pedals too: a pedal press whose release was lost (pointer capture
   // dropped, focus change) would brake the car to a standstill (or
   // reverse it) for the whole drive while the miles never counted down.
@@ -6656,17 +6637,17 @@ function startTravelDrive(toKey, onArrive) {
     if (!travelActive) return;
     const k = (e.key || '').toLowerCase();
     if (k === 'escape') { endTravelDrive(true); return; }
-    if (k === 'c') { toggleDriveView(); return; }
+    if (k === 'c' && !e.repeat) { e.stopPropagation(); e.preventDefault(); toggleDriveView(); return; }
     // Horn: H honks the car horn, one short honk per press (key
     // repeat does not re-honk). The H key is free during a drive:
     // the home chooser's H is guarded by __lsHomeActive /
     // __lsTravelActive, so it never fires here.
     if (k === 'h' && !e.repeat) { try { sfxHorn(1); } catch (e) { /* horn is decoration */ } return; }
-    if (k === 'w' || k === 'a' || k === 's' || k === 'd') driveKeys[k] = true;
+    if (k === 'w' || k === 'a' || k === 's' || k === 'd' || k === 'arrowup' || k === 'arrowleft' || k === 'arrowdown' || k === 'arrowright') driveKeys[k] = true;
   };
   driveKeyUpHandler = (e) => {
     const k = (e.key || '').toLowerCase();
-    if (k === 'w' || k === 'a' || k === 's' || k === 'd') driveKeys[k] = false;
+    if (k === 'w' || k === 'a' || k === 's' || k === 'd' || k === 'arrowup' || k === 'arrowleft' || k === 'arrowdown' || k === 'arrowright') driveKeys[k] = false;
   };
   addEventListener('keydown', driveKeyHandler);
   addEventListener('keyup', driveKeyUpHandler);
@@ -6771,9 +6752,9 @@ function updateTravelDrive(dt, t) {
   // Letting go settles back to a 3 m/s creep. The road is 720 m long
   // and loops, so the drive never runs out of road: at full speed the
   // car laps it just as the longest leg's miles run out.
-  const gas = driveKeys['w'] || drivePedalGas;
-  const brake = driveKeys['s'] || drivePedalBrake;
-  const steer = (driveKeys['d'] ? 1 : 0) - (driveKeys['a'] ? 1 : 0);
+  const gas = driveKeys['w'] || driveKeys['arrowup'] || drivePedalGas;
+  const brake = driveKeys['s'] || driveKeys['arrowdown'] || drivePedalBrake;
+  const steer = ((driveKeys['d'] || driveKeys['arrowright']) ? 1 : 0) - ((driveKeys['a'] || driveKeys['arrowleft']) ? 1 : 0);
   if (gas) driveSpeed = Math.min(DRIVE_MAX_SPEED, driveSpeed + 6 * dt);
   else if (brake) {
     if (driveSpeed > 0) driveSpeed = Math.max(0, driveSpeed - 10 * dt);
@@ -6841,19 +6822,7 @@ function updateTravelDrive(dt, t) {
     driveCar.position.x = driveCarX;
     // Nose tips toward the steering direction, so the steer reads.
     driveCar.rotation.y = Math.PI - steer * 0.12;
-    if (driveView === 'incar' && (driveCar.userData.eyePos || driveCar.userData.headPos)) {
-      // In-car view: from the driver's seat, over the steering wheel,
-      // looking down the road through the windscreen.
-      const head = driveCar.localToWorld((driveCar.userData.eyePos || driveCar.userData.headPos).clone());
-      camera.position.set(head.x, head.y + Math.sin(t * 6) * 0.01, head.z);
-      camera.lookAt(head.x, 1.0, head.z - 20);
-    } else {
-      // Chase view: behind and above the car, so the player sees himself
-      // driving. The camera sits at the fixed 4 m distance and follows
-      // the car's lane and steering, so the car never slides out of view.
-      camera.position.set(driveCarX, 1.7 + zoomDist * 0.35 + Math.sin(t * 6) * 0.02, driveCar.position.z + zoomDist + 1.5);
-      camera.lookAt(driveCarX, 1.0, driveCar.position.z - 8);
-    }
+    positionDriveCamera(camera, driveCar, driveView, state.yaw, state.pitch);
   } else {
     camera.position.z -= driveSpeed * dt;
     if (camera.position.z < -DRIVE_ROAD_LEN + 10) camera.position.z += DRIVE_ROAD_LEN;
@@ -8623,6 +8592,10 @@ function animateFrame() {
     lastNyClockCheck = t;
     try { applyNewYorkClock(false); } catch (e) { /* clock is best effort */ }
   }
+  // The real street light rides over the camera (the player on foot,
+  // the car on a drive), so the ground and people around him are lit
+  // at dusk and night wherever he is outdoors.
+  if (nightLight.intensity > 0) nightLight.position.set(camera.position.x, 6.5, camera.position.z);
   // During the drive between missions the travel sequence owns the
   // camera: the road and the city scroll past, WASD is ignored, and the
   // mission camera control below is skipped so it cannot fight the drive.
@@ -8788,7 +8761,7 @@ function animateFrame() {
     camera.position.z = Math.max(camBounds.z[0], Math.min(camBounds.z[1], camera.position.z));
     // Stepping off the planks back to deck level eases down instead
     // of dropping in one frame.
-    if (catwalkGroundY > 0 && (keys['w'] || keys['a'] || keys['s'] || keys['d'])) {
+    if (catwalkGroundY > 0 && (keys['w'] || keys['a'] || keys['s'] || keys['d'] || keys['arrowup'] || keys['arrowleft'] || keys['arrowdown'] || keys['arrowright'])) {
       catwalkGroundY = Math.max(0, catwalkGroundY - dt * 1.4);
     }
   }
@@ -8796,8 +8769,8 @@ function animateFrame() {
   // frame he is on foot, so it appears when he walks up to his car
   // and goes away when he walks off.
   try { updateGetInButton(); } catch (e) { /* button is best effort */ }
-  const moving = !!catwalkClimb || keys['w'] || keys['a'] || keys['s'] || keys['d'];
-  const strafing = (keys['a'] ? -1 : 0) + (keys['d'] ? 1 : 0);
+  const moving = !!catwalkClimb || keys['w'] || keys['a'] || keys['s'] || keys['d'] || keys['arrowup'] || keys['arrowleft'] || keys['arrowdown'] || keys['arrowright'];
+  const strafing = ((keys['a'] || keys['arrowleft']) ? -1 : 0) + ((keys['d'] || keys['arrowright']) ? 1 : 0);
   camera.rotation.order = 'YXZ';
   const sway = document.getElementById('dialogue').classList.contains('hidden') ? 1 : 0.4;
   const wind = state.mission === 3 ? 0.02 : 0.004; // the bridge sways in the wind
