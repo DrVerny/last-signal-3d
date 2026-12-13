@@ -1034,6 +1034,37 @@ let plDriveActive = false, plDriveT = 0, plDriveDur = 21, plDriveSpeed = 0, plDr
 let plDriveCar = null;
 let plDriveCarX = PL_DRIVE_LANE_X; // the car's lateral position on the road
 let plDriveKeys = {};
+// Gear rule, same as the road drive: GAS always moves the car
+// forward, never backward. BRAKE stops the car and holds it stopped;
+// reversing takes a fresh brake press from a standstill, so holding
+// BRAKE through a stop can never roll the car backward on its own.
+let plDriveGear = { brakeDown: false, reversing: false, stopped: false };
+function plDriveSpeedStep(speed, gas, brake, dt, maxF, maxR, creep) {
+  if (gas) {
+    plDriveGear.reversing = false;
+    plDriveGear.stopped = false;
+    if (brake) plDriveGear.brakeDown = true;
+    return Math.min(maxF, Math.max(0, speed) + 6 * dt);
+  }
+  if (brake) {
+    const freshPress = !plDriveGear.brakeDown;
+    plDriveGear.brakeDown = true;
+    if (speed > 0) { plDriveGear.reversing = false; const next = Math.max(0, speed - 10 * dt); if (next === 0) plDriveGear.stopped = true; return next; }
+    if (plDriveGear.reversing || freshPress) {
+      plDriveGear.reversing = true;
+      plDriveGear.stopped = false;
+      return Math.max(-maxR, speed - 6 * dt);
+    }
+    plDriveGear.stopped = true;
+    return 0;
+  }
+  plDriveGear.brakeDown = false;
+  plDriveGear.reversing = false;
+  if (speed < 0) { const next = Math.min(0, speed + 4 * dt); if (next === 0) plDriveGear.stopped = true; return next; }
+  if (plDriveGear.stopped) return 0; // braked to a stop: stay stopped until GAS or a fresh brake press
+  if (speed > creep) return Math.max(creep, speed - 4 * dt);
+  return Math.min(creep, speed + 4 * dt);
+}
 let plDrivePedalGas = false, plDrivePedalBrake = false;
 let plDriveControlsEl = null, plDriveBannerEl = null;
 let plDriveKeyHandler = null, plDriveKeyUpHandler = null;
@@ -1187,8 +1218,17 @@ function showPlDriveControls() {
       el.addEventListener('pointerleave', () => off());
       el.addEventListener('pointercancel', () => off());
     };
-    hold(document.getElementById('plDriveGasBtn'), () => { plDrivePedalGas = true; }, () => { plDrivePedalGas = false; });
-    hold(document.getElementById('plDriveBrakeBtn'), () => { plDrivePedalBrake = true; }, () => { plDrivePedalBrake = false; });
+    hold(document.getElementById('plDriveGasBtn'), () => { plDrivePedalGas = true; plDrivePedalBrake = false; }, () => { plDrivePedalGas = false; });
+    hold(document.getElementById('plDriveBrakeBtn'), () => { plDrivePedalBrake = true; plDrivePedalGas = false; }, () => { plDrivePedalBrake = false; });
+    // A release the button never sees (window loses focus, pointer
+    // released off the button) must not leave a pedal stuck down.
+    if (!window.__lsPlDriveClearWired) {
+      window.__lsPlDriveClearWired = true;
+      const clearPedals = () => { plDrivePedalGas = false; plDrivePedalBrake = false; };
+      window.addEventListener('pointerup', clearPedals);
+      window.addEventListener('pointercancel', clearPedals);
+      document.addEventListener('visibilitychange', () => { if (document.hidden) { clearPedals(); plDriveKeys = {}; } });
+    }
     document.getElementById('plDriveViewBtn').onclick = () => togglePlDriveView();
     document.getElementById('plDriveHornBtn').onclick = () => { try { sfxHorn(1); } catch (err) { /* horn is decoration */ } };
     document.getElementById('plDriveSkipBtn').onclick = () => { if (plDriveActive) endPrologueDrive(); };
@@ -1247,6 +1287,7 @@ function startPrologueDrive() {
   plDriveSpeed = PL_DRIVE_CREEP_SPEED; homeYaw = 0; homePitch = 0; try { setThirdPerson(true); } catch (e) { /* camera state is best effort */ } plDriveView = getDriveCameraView();
   plDriveKeys = {};
   plDrivePedalGas = false; plDrivePedalBrake = false;
+  plDriveGear = { brakeDown: false, reversing: false, stopped: false };
   // Drive keys are caught in the capture phase and stopped, so a C
   // press switches the drive view without also flipping the room
   // camera to first-person, and Escape arrives without reaching the
@@ -1258,7 +1299,11 @@ function startPrologueDrive() {
     if (k === 'escape') { e.stopPropagation(); e.preventDefault(); endPrologueDrive(); return; }
     if (k === 'c' && !e.repeat) { e.stopPropagation(); e.preventDefault(); togglePlDriveView(e); return; }
     if (k === 'h' && !e.repeat) { e.stopPropagation(); e.preventDefault(); try { sfxHorn(1); } catch (err) { /* horn is decoration */ } return; }
-    if (k === 'w' || k === 'a' || k === 's' || k === 'd' || k === 'arrowup' || k === 'arrowleft' || k === 'arrowdown' || k === 'arrowright') { e.stopPropagation(); e.preventDefault(); plDriveKeys[k] = true; }
+    if (k === 'w' || k === 'a' || k === 's' || k === 'd' || k === 'arrowup' || k === 'arrowleft' || k === 'arrowdown' || k === 'arrowright') {
+      e.stopPropagation(); e.preventDefault(); plDriveKeys[k] = true;
+      if (k === 'w' || k === 'arrowup') { plDriveKeys['s'] = false; plDriveKeys['arrowdown'] = false; plDrivePedalBrake = false; }
+      if (k === 's' || k === 'arrowdown') { plDriveKeys['w'] = false; plDriveKeys['arrowup'] = false; plDrivePedalGas = false; }
+    }
   };
   plDriveKeyUpHandler = (e) => {
     const k = (e.key || '').toLowerCase();
@@ -1317,13 +1362,7 @@ function updatePrologueDrive(dt, t) {
   const gas = plDriveKeys['w'] || plDriveKeys['arrowup'] || plDrivePedalGas;
   const brake = plDriveKeys['s'] || plDriveKeys['arrowdown'] || plDrivePedalBrake;
   const steer = ((plDriveKeys['d'] || plDriveKeys['arrowright']) ? 1 : 0) - ((plDriveKeys['a'] || plDriveKeys['arrowleft']) ? 1 : 0);
-  if (gas) plDriveSpeed = Math.min(PL_DRIVE_MAX_SPEED, plDriveSpeed + 6 * dt);
-  else if (brake) {
-    if (plDriveSpeed > 0) plDriveSpeed = Math.max(0, plDriveSpeed - 10 * dt);
-    else plDriveSpeed = Math.max(-PL_DRIVE_REVERSE_MAX, plDriveSpeed - 6 * dt);
-  }
-  else if (plDriveSpeed > PL_DRIVE_CREEP_SPEED) plDriveSpeed = Math.max(PL_DRIVE_CREEP_SPEED, plDriveSpeed - 4 * dt);
-  else if (plDriveSpeed < PL_DRIVE_CREEP_SPEED) plDriveSpeed = Math.min(PL_DRIVE_CREEP_SPEED, plDriveSpeed + 4 * dt);
+  plDriveSpeed = plDriveSpeedStep(plDriveSpeed, gas, brake, dt, PL_DRIVE_MAX_SPEED, PL_DRIVE_REVERSE_MAX, PL_DRIVE_CREEP_SPEED);
   // Steering: slide the car across the road, clamped to the driving
   // area so it stays on the asphalt. The car keeps its lane (x +2.2)
   // when nobody steers. The clamp is also the parked-car guard: the
@@ -3076,6 +3115,10 @@ function hideTerminalGetOutButton() { if (terminalGetOutBtnEl) terminalGetOutBtn
 // shape as the act's car door (panel, glass, chrome handle, hinged at
 // the front edge on the driver's side), sized from the car's own box.
 function buildTerminalCarDoor(car) {
+  // One door per car: remove any hinge from an earlier seating first,
+  // so an old door can never be left hanging open beside the new one.
+  for (const child of [...car.children]) if (child.name === 'terminalCarDoorHinge') car.remove(child);
+  if (terminalDoorSwing && terminalDoorSwing.group && terminalDoorSwing.group.parent === car) terminalDoorSwing = null;
   const savedPos = car.position.clone(), savedRotY = car.rotation.y;
   car.position.set(0, 0, 0); car.rotation.y = 0; car.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(car);
@@ -3118,10 +3161,10 @@ function seatTerminalFront() {
   // A door left swinging from an earlier get-out on this same car must
   // be shut before he sits down again: snap it closed, so no old door
   // is left hanging open beside the new closed one.
-  if (terminalDoorSwing && terminalDoorSwing.group && terminalDoorSwing.group.parent === terminalFrontCar) {
-    try { terminalDoorSwing.group.rotation.y = 0; } catch (e) { /* ignore */ }
-    terminalDoorSwing = null;
+  for (const child of terminalFrontCar.children) {
+    if (child.name === 'terminalCarDoorHinge') { try { child.rotation.y = 0; } catch (e) { /* ignore */ } }
   }
+  if (terminalDoorSwing && terminalDoorSwing.group && terminalDoorSwing.group.parent === terminalFrontCar) terminalDoorSwing = null;
   terminalFrontDoor = buildTerminalCarDoor(terminalFrontCar);
   const driver = getAvatar();
   try { if (driver.parent) driver.parent.remove(driver); } catch (e) { /* ignore */ }
