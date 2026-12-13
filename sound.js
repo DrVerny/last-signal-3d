@@ -14,7 +14,8 @@ const SOUND_MUTE_KEY = 'lastSignalSoundMuted';
 let soundMuted = false;
 try { soundMuted = localStorage.getItem(SOUND_MUTE_KEY) === '1'; } catch (e) { soundMuted = false; }
 
-let ctx = null, master = null, ambientBus = null, sfxBus = null, musicBus = null;
+let ctx = null, master = null, ambientBus = null, sfxBus = null, musicBus = null, duckBus = null;
+let duckUntil = 0, duckLevelNow = 1, activeSfxVoices = 0;
 let noiseBuf = null;
 let currentAmbient = null, activeAmbient = null, ambientLevel = 1;
 let scoreNodes = null, tensionTarget = 0.2;
@@ -78,6 +79,17 @@ const AMBIENTS = {
   press: [
     { src: 'noise', filter: { type: 'bandpass', freq: 500, q: 0.7 }, gain: 0.055, lfo: { rate: 0.19, depth: 0.03, param: 'gain' } },
     { src: 'sine', freq: 52, gain: 0.025 }
+  ],
+  // City street: distant traffic hum and tyre noise, no water.
+  city: [
+    { src: 'noise', filter: { type: 'lowpass', freq: 320 }, gain: 0.07, lfo: { rate: 0.17, depth: 0.025, param: 'gain' } },
+    { src: 'noise', filter: { type: 'bandpass', freq: 900, q: 0.5 }, gain: 0.025, lfo: { rate: 0.29, depth: 0.012, param: 'gain' } },
+    { src: 'sine', freq: 60, gain: 0.02 }
+  ],
+  // Station hall: crowd murmur under a big roof, announcements far off.
+  station: [
+    { src: 'noise', filter: { type: 'bandpass', freq: 520, q: 0.7 }, gain: 0.05, lfo: { rate: 0.21, depth: 0.02, param: 'gain' } },
+    { src: 'sine', freq: 50, gain: 0.025 }
   ],
   dawn: [
     { src: 'noise', filter: { type: 'bandpass', freq: 600, q: 0.4 }, gain: 0.035, lfo: { rate: 0.1, depth: 0.02, param: 'gain' } },
@@ -170,9 +182,15 @@ export function ensureAudio() {
     master = ctx.createGain();
     master.gain.value = soundMuted ? 0 : 0.9;
     master.connect(ctx.destination);
-    ambientBus = ctx.createGain(); ambientBus.gain.value = 0.6; ambientBus.connect(master);
+    // Background (ambience and music) runs through the duck bus, so
+    // a horn, a spoken line or an important effect can pull the
+    // background down under it and let it back up after, instead of
+    // every sound piling on at full level and clashing. Effects and
+    // the horn bypass the duck bus and stay clear.
+    duckBus = ctx.createGain(); duckBus.gain.value = 1; duckBus.connect(master);
+    ambientBus = ctx.createGain(); ambientBus.gain.value = 0.6; ambientBus.connect(duckBus);
     sfxBus = ctx.createGain(); sfxBus.gain.value = 0.9; sfxBus.connect(master);
-    musicBus = ctx.createGain(); musicBus.gain.value = 0.6; musicBus.connect(master);
+    musicBus = ctx.createGain(); musicBus.gain.value = 0.6; musicBus.connect(duckBus);
     getNoiseBuf();
     ensureScore();
     if (currentAmbient) { const n = currentAmbient; currentAmbient = null; setAmbient(n); }
@@ -215,6 +233,43 @@ export function setAmbientLevel(v) {
   try { activeAmbient.gain.gain.setTargetAtTime(ambientLevel, ctx.currentTime, 0.3); } catch (e) { /* ignore */ }
 }
 
+// Sound priority: pull the background (ambience and music) down to
+// level (0 to 1 of normal) for holdSec seconds, then let it back up.
+// Overlapping ducks keep the deepest level and the latest release,
+// so a horn during a spoken line never pops the background back up
+// early. releaseDuck ends a duck at once (a dialogue line finishing).
+// The master mute and the voice mute are untouched by this.
+export function duckBackground(level, holdSec) {
+  const lv = Math.max(0.05, Math.min(1, level === undefined || level === null ? 0.25 : level));
+  duckLevelNow = lv;
+  if (!ctx || !duckBus) return;
+  try {
+    const now = ctx.currentTime;
+    const until = now + Math.max(0.1, holdSec || 0.5);
+    duckUntil = Math.max(duckUntil, until);
+    const g = duckBus.gain;
+    g.cancelScheduledValues(now);
+    g.setTargetAtTime(lv, now, 0.03);
+    g.setTargetAtTime(1, duckUntil, 0.25);
+  } catch (e) { /* ducking is decoration */ }
+}
+export function releaseDuck() {
+  duckLevelNow = 1; duckUntil = 0;
+  if (!ctx || !duckBus) return;
+  try {
+    const g = duckBus.gain;
+    g.cancelScheduledValues(ctx.currentTime);
+    g.setTargetAtTime(1, ctx.currentTime, 0.25);
+  } catch (e) { /* ignore */ }
+}
+// The background level the duck is holding right now (1 = normal),
+// for checks. The gain node itself eases toward it.
+export function getDuckLevel() { return duckLevelNow; }
+// Which place ambient is playing and at what level, for checks: a
+// place sound must stay at its place.
+export function getCurrentAmbient() { return currentAmbient; }
+export function getAmbientLevel() { return ambientLevel; }
+
 // The procedural score: two detuned low sines beating against each other
 // plus a quiet saw pad through a lowpass. Tension (0 to 1) raises the
 // pitch, opens the filter and lifts the level, all eased, never jumping.
@@ -254,8 +309,15 @@ export function setTension(v) {
 }
 
 // ---------- One-shot effects ----------
-function blip(type, f0, f1, dur, gain, when) {
+// Cap simultaneous background one-shots so the mix stays clean:
+// low-priority sounds (steps, chirps, clicks) are dropped when too
+// many are already playing. Priority sounds (the horn, important
+// effects) always play.
+const MAX_BG_VOICES = 8;
+function bgVoiceAllowed(prio) { return prio || activeSfxVoices < MAX_BG_VOICES; }
+function blip(type, f0, f1, dur, gain, when, prio) {
   if (!ctx || ctx.state !== 'running') return;
+  if (!bgVoiceAllowed(prio)) return;
   try {
     const t0 = ctx.currentTime + (when || 0);
     const o = ctx.createOscillator();
@@ -266,12 +328,15 @@ function blip(type, f0, f1, dur, gain, when) {
     g.gain.setValueAtTime(gain, t0);
     g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
     o.connect(g); g.connect(sfxBus);
+    activeSfxVoices++;
+    o.onended = () => { activeSfxVoices = Math.max(0, activeSfxVoices - 1); };
     o.start(t0); o.stop(t0 + dur + 0.05);
   } catch (e) { /* effect is best effort */ }
 }
 
-function noiseHit(dur, gain, filterType, filterFreq, sweepTo, when) {
+function noiseHit(dur, gain, filterType, filterFreq, sweepTo, when, prio) {
   if (!ctx || ctx.state !== 'running') return;
+  if (!bgVoiceAllowed(prio)) return;
   try {
     const t0 = ctx.currentTime + (when || 0);
     const src = ctx.createBufferSource();
@@ -285,15 +350,17 @@ function noiseHit(dur, gain, filterType, filterFreq, sweepTo, when) {
     g.gain.setValueAtTime(gain, t0);
     g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
     src.connect(f); f.connect(g); g.connect(sfxBus);
+    activeSfxVoices++;
+    src.onended = () => { activeSfxVoices = Math.max(0, activeSfxVoices - 1); };
     src.start(t0); src.stop(t0 + dur + 0.05);
   } catch (e) { /* effect is best effort */ }
 }
 
 export function sfxClick() { blip('square', 1200, 900, 0.05, 0.1); }
 export function sfxRepair() { blip('triangle', 1900, 1500, 0.06, 0.14); noiseHit(0.04, 0.08, 'highpass', 2500); }
-export function sfxDoor() { noiseHit(0.25, 0.28, 'lowpass', 300); blip('sine', 90, 50, 0.25, 0.28); }
+export function sfxDoor() { duckBackground(0.4, 0.35); noiseHit(0.25, 0.28, 'lowpass', 300, null, 0, true); blip('sine', 90, 50, 0.25, 0.28, 0, true); }
 export function sfxStep() { noiseHit(0.07, 0.16, 'lowpass', 240 + Math.random() * 90); }
-export function sfxThud() { blip('sine', 75, 40, 0.3, 0.38); noiseHit(0.15, 0.22, 'lowpass', 200); }
+export function sfxThud() { duckBackground(0.3, 0.45); blip('sine', 75, 40, 0.3, 0.38, 0, true); noiseHit(0.15, 0.22, 'lowpass', 200, null, 0, true); }
 export function sfxWhoosh() { noiseHit(0.4, 0.14, 'bandpass', 400, 1200); }
 export function sfxTick() { blip('square', 1500, 1500, 0.04, 0.09); }
 // Car horn: the "ping ping ping" the player asked for is the horn
@@ -305,15 +372,19 @@ export function sfxTick() { blip('square', 1500, 1500, 0.04, 0.09); }
 export function sfxHorn(level, when) {
   const v = level === undefined || level === null ? 1 : Math.max(0, Math.min(1, level));
   const w = when || 0;
-  blip('square', 370, 370, 0.4, 0.14 * v, w);
-  blip('square', 466, 466, 0.4, 0.12 * v, w);
+  // The player's own horn comes through clear: the background drops
+  // under it and comes back up after. A distant traffic horn only
+  // dips it a little.
+  duckBackground(v >= 0.9 ? 0.2 : 0.65, w + 0.55);
+  blip('square', 370, 370, 0.4, 0.14 * v, w, true);
+  blip('square', 466, 466, 0.4, 0.12 * v, w, true);
 }
 // Reverse beeper fallback: a lower two-tone beep, in case the "ping ping
 // ping" the player asked for turns out to be the reverse beeper, not the
 // indicator. Wired to nothing yet; export only, so it can be wired later.
 export function sfxReverseBeep() { blip('square', 880, 880, 0.09, 0.07); blip('square', 660, 660, 0.09, 0.07, 0.12); }
-export function sfxPowerRestored() { blip('sine', 523, 523, 0.12, 0.16); blip('sine', 784, 784, 0.18, 0.16, 0.12); }
-export function sfxBoom() { blip('sine', 120, 30, 0.8, 0.45); noiseHit(0.7, 0.35, 'lowpass', 150); }
+export function sfxPowerRestored() { duckBackground(0.35, 0.5); blip('sine', 523, 523, 0.12, 0.16, 0, true); blip('sine', 784, 784, 0.18, 0.16, 0.12, true); }
+export function sfxBoom() { duckBackground(0.2, 0.9); blip('sine', 120, 30, 0.8, 0.45, 0, true); noiseHit(0.7, 0.35, 'lowpass', 150, null, 0, true); }
 export function sfxGavel() { blip('sine', 200, 80, 0.08, 0.28); blip('sine', 200, 80, 0.08, 0.28, 0.18); }
 export function sfxShutter() {
   const now = Date.now();
@@ -338,7 +409,7 @@ export function sfxRev() {
   } catch (e) { /* ignore */ }
 }
 export function sfxTrainPass() { noiseHit(1.2, 0.11, 'bandpass', 300, 900); }
-export function sfxAlert() { blip('square', 880, 880, 0.14, 0.12); blip('square', 660, 660, 0.14, 0.12, 0.16); }
+export function sfxAlert() { duckBackground(0.35, 0.5); blip('square', 880, 880, 0.14, 0.12, 0, true); blip('square', 660, 660, 0.14, 0.12, 0.16, true); }
 export function sfxQteGood() { blip('sine', 880, 880, 0.1, 0.16); blip('sine', 1320, 1320, 0.16, 0.16, 0.09); }
 export function sfxQteMiss() { blip('sine', 180, 120, 0.2, 0.18); }
 export function sfxChirp() {
