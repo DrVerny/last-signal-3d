@@ -1645,7 +1645,7 @@ function animate() {
   // Sound: footsteps while moving, heartbeat and score tension by stage.
   // Blackout is tense; a low battery is worse; the debris run is worst.
   // Seated, no footsteps: the player is not walking.
-  const moving = !trainSeated && (keys['w'] || keys['a'] || keys['s'] || keys['d']);
+  const moving = !trainSeated && (keys['w'] || keys['a'] || keys['s'] || keys['d'] || keys['arrowup'] || keys['arrowleft'] || keys['arrowdown'] || keys['arrowright']);
   let tension = 0.2, hb = 0;
   if (state.stage === 'blackout') { tension = 0.6; hb = 72; }
   else if (state.stage === 'after') { tension = state.timer <= 180 ? 0.85 : 0.35; hb = state.timer <= 180 ? 105 : 0; }
