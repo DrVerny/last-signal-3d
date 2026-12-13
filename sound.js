@@ -4,9 +4,11 @@
 // audio is unavailable or blocked: browsers only allow audio after a user
 // gesture, so the AudioContext is created on the first click or key press,
 // and every public function is guarded and no-ops silently when there is
-// no context. The voice (speechSynthesis) is a separate layer with its
-// own button; this module is ambient sound, effects and score only, kept
-// quiet enough that it never drowns the voices.
+// no context. This module also owns the master mute: the Sound button
+// (or the N key) silences everything, this module's ambient sound,
+// effects and score through the master gain, the spoken dialogue in
+// speak.js, and the phone ring in home.js. The Voice button still
+// mutes voices only. The master choice persists in localStorage.
 
 const SOUND_MUTE_KEY = 'lastSignalSoundMuted';
 let soundMuted = false;
@@ -382,7 +384,13 @@ export function soundTick(dt, opts) {
   }
 }
 
-// ---------- Mute + HUD button ----------
+// ---------- Master mute + HUD button ----------
+// One control for every sound in the game. Muting zeroes the master
+// gain (ambient, effects, score, horn, UI clicks), cancels any speech
+// in progress, and speak.js and the home.js phone ring check
+// isSoundMuted() before making a sound, so nothing starts while muted.
+// Unmuting restores the master gain; the Voice button's own setting is
+// untouched either way.
 export function isSoundMuted() { return soundMuted; }
 
 export function setSoundMuted(m) {
@@ -391,6 +399,9 @@ export function setSoundMuted(m) {
   try {
     if (ctx && master) master.gain.setTargetAtTime(soundMuted ? 0 : 0.9, ctx.currentTime, 0.1);
   } catch (e) { /* ignore */ }
+  if (soundMuted) {
+    try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch (e) { /* ignore */ }
+  }
   updateSoundButton();
 }
 
@@ -404,25 +415,27 @@ function updateSoundButton() {
     const b = document.getElementById('soundBtn');
     if (!b) return;
     if (!isSoundAvailable()) {
-      b.textContent = '🔇 Sound off';
+      b.textContent = '🔇 Sound off (N)';
       b.classList.add('sound-off');
-      b.title = 'Procedural sound is not supported in this browser';
+      b.title = 'Sound is not supported in this browser';
       b.disabled = true;
       return;
     }
     b.disabled = false;
-    b.textContent = soundMuted ? '🔇 Sound off' : '🔊 Sound on';
+    b.textContent = soundMuted ? '🔇 Sound off (N)' : '🔊 Sound on (N)';
     b.classList.toggle('sound-off', soundMuted);
     b.title = soundMuted
-      ? 'Ambient sound, effects and score are off - click to turn them on'
-      : 'Ambient sound, effects and score are on - click to mute';
+      ? 'All sound is off, voices included - click or press N to turn it on'
+      : 'All sound is on, voices included - click or press N to mute everything';
   } catch (e) { /* button is best effort */ }
 }
 
 // Wire the HUD sound button, unlock audio on the first user gesture, and
 // give every button a soft click sound. Call once at boot in each act.
 // The document listeners attach only once, so calling this from each act
-// in the single-page game never stacks duplicate click sounds.
+// in the single-page game never stacks duplicate click sounds. The N key
+// toggles the master mute from anywhere (M is the city map, so N it is);
+// the button covers touch.
 let soundUIWired = false;
 export function initSoundUI() {
   updateSoundButton();
@@ -431,6 +444,12 @@ export function initSoundUI() {
     if (b) b.onclick = () => toggleSoundMuted();
     if (soundUIWired) return;
     soundUIWired = true;
+    addEventListener('keydown', e => {
+      if (e.repeat || !e.key || e.key.toLowerCase() !== 'n') return;
+      const tag = (e.target && e.target.tagName) || '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      toggleSoundMuted();
+    });
     const unlock = () => { ensureAudio(); };
     document.addEventListener('pointerdown', unlock);
     document.addEventListener('keydown', unlock);
