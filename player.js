@@ -1047,7 +1047,7 @@ export function getAvatarMoveState() {
 // the stride by about RUN_STRIDE_MULT, so the clip only needs to run
 // RUN_MULT / RUN_STRIDE_MULT faster for the feet to match the ground
 // with no sliding.
-const RUN_STRIDE_MULT = 1.45; // measured foot separation, run vs walk
+const RUN_STRIDE_MULT = 1.6; // measured foot separation, run vs walk
 function applyRunOverlay(blend) {
   if (!avatarBones || blend <= 0.01) return;
   const a = getAvatar();
@@ -1073,20 +1073,28 @@ function applyRunOverlay(blend) {
     const dq = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), deg(d * blend));
     bone.quaternion.multiply(dq);
   };
-  // Longer stride: forward thigh reaches further, back thigh drives
-  // further behind, swinging knee lifts and folds.
-  delta('LeftUpLeg', 12 * s); delta('RightUpLeg', -12 * s);
-  delta('LeftLeg', -18 * liftL); delta('RightLeg', -18 * liftR);
-  // Arms pump opposite the legs, elbows bent like a runner.
-  delta('LeftArm', -30 * s); delta('RightArm', 30 * s);
-  delta('LeftForeArm', -45); delta('RightForeArm', -45);
-  // Forward lean through the trunk, head countered so he looks ahead.
-  delta('Spine', 5); delta('Spine1', 4); delta('Spine2', 3);
-  delta('Neck', -3); delta('Head', -7);
-  // A touch of flight: the body rises as the legs pass each other.
+  // A real run, readable at a glance (the first overlay still read
+  // as fast walking): the forward thigh drives up until the knee is
+  // high, the back thigh drives far behind with the shin folded up
+  // behind it, and the arms pump hard with elbows locked bent.
+  const driveL = Math.max(0, s), driveR = Math.max(0, -s);
+  delta('LeftUpLeg', 17 * s); delta('RightUpLeg', -17 * s);
+  delta('LeftLeg', -27 * liftL - 11 * driveR); delta('RightLeg', -27 * liftR - 11 * driveL);
+  delta('LeftFoot', 14 * driveL); delta('RightFoot', 14 * driveR);
+  // Arms pump opposite the legs, elbows bent like a runner, hands
+  // rising toward chest height at the front of the swing.
+  delta('LeftArm', -42 * s); delta('RightArm', 42 * s);
+  delta('LeftForeArm', -44); delta('RightForeArm', -44);
+  // Clear forward lean through the trunk, head countered so he
+  // looks ahead, shoulders rolling with the arm pump.
+  delta('Spine', 6); delta('Spine1', 5); delta('Spine2', 4);
+  delta('Neck', -4); delta('Head', -9);
+  // Flight: the whole body leaves the ground as the legs pass each
+  // other, both feet off the floor for a moment, then lands into
+  // the next stride. This is what walking never does.
   if (avatarRootBone && avatarRig) {
     const rigScale = avatarRig.scale.x || 1;
-    avatarRootBone.position.y += blend * (0.012 + 0.035 * (1 - Math.abs(s))) / rigScale;
+    avatarRootBone.position.y += blend * (0.012 + 0.042 * (1 - Math.abs(s))) / rigScale;
   }
 }
 // Walk: the rigged model plays its embedded Walk clip (feet stepping,
@@ -1138,17 +1146,18 @@ export function updateAvatarWalk(moving, dt, running) {
     const b = avatarRunBlend;
     avatarWalkPhase += d * 7 * (1 + (RUN_MULT / RUN_STRIDE_MULT - 1) * b);
     const s = Math.sin(avatarWalkPhase);
-    const hipAmp = 0.55 + 0.35 * b;
-    const kneeAmp = 0.7 + 0.55 * b;
-    const armAmp = 0.45 + 0.4 * b;
+    const hipAmp = 0.55 + 0.55 * b;
+    const kneeAmp = 0.7 + 1.0 * b;
+    const armAmp = 0.45 + 0.65 * b;
     p.legL.hip.rotation.x = s * hipAmp;
     p.legR.hip.rotation.x = -s * hipAmp;
     p.legL.knee.rotation.x = Math.max(0, -s) * kneeAmp;
     p.legR.knee.rotation.x = Math.max(0, s) * kneeAmp;
     p.armL.shoulder.rotation.x = -s * armAmp;
     p.armR.shoulder.rotation.x = s * armAmp;
-    p.armL.elbow.rotation.x = -0.25 - 0.75 * b;
-    p.armR.elbow.rotation.x = -0.25 - 0.75 * b;
+    p.armL.elbow.rotation.x = -0.25 - 1.05 * b;
+    p.armR.elbow.rotation.x = -0.25 - 1.05 * b;
+    if (p.root) p.root.position.y = b * 0.09 * (1 - Math.abs(s));
   } else {
     // Ease back to neutral when still.
     const k = 0.15;
@@ -1424,18 +1433,18 @@ export function positionDriveCamera(camera, car, view, orbitYaw, orbitPitch) {
   // that the seated character is big in frame through the glass.
   // Third view (chase) keeps the wider Batch 10 framing unchanged.
   const close = view === 'close';
-  const baseX = close ? -1.55 : -2.05, baseZ = close ? -2.7 : -4.9;
+  const baseX = close ? -2.45 : -2.5, baseZ = close ? -3.55 : -5.2;
   const cosY = Math.cos(yaw), sinY = Math.sin(yaw);
   const camLocal = new THREE.Vector3(
     baseX * cosY + baseZ * sinY,
     close
-      ? Math.max(1.25, Math.min(2.9, 1.75 + pitch * 0.8))
-      : Math.max(1.45, Math.min(4.1, 2.45 + pitch * 1.1)),
+      ? Math.max(1.35, Math.min(2.6, 1.55 + pitch * 0.7))
+      : Math.max(1.65, Math.min(3.7, 2.1 + pitch * 1.0)),
     -baseX * sinY + baseZ * cosY
   );
   const targetLocal = close
-    ? new THREE.Vector3(-0.38, 1.02, 0.35 + Math.max(0, cosY) * 0.7)
-    : new THREE.Vector3(-0.2, 1.02, 0.45 + Math.max(0, cosY) * 1.4);
+    ? new THREE.Vector3(-0.1, 0.95, 0.1 + Math.max(0, cosY) * 0.2)
+    : new THREE.Vector3(-0.2, 1.0, 0.45 + Math.max(0, cosY) * 0.8);
   camera.position.copy(car.localToWorld(camLocal));
   camera.rotation.order = 'YXZ';
   camera.lookAt(car.localToWorld(targetLocal));
@@ -1721,6 +1730,36 @@ function buildWheel(radius, width) {
 function carMat(color, roughness, metalness) {
   return new THREE.MeshStandardMaterial({ color, roughness: roughness === undefined ? 0.4 : roughness, metalness: metalness === undefined ? 0.5 : metalness });
 }
+// Two shaped front seats: cushion, front and side bolsters,
+// reclined backrest and headrest, in blue-grey fabric instead of
+// black blocks. The seats sit under the driver (z 0.35) and fully
+// inside the cabin, with the headrest below the roof line.
+function addCarSeats(g) {
+  const seatMat = carMat(0x2e3947, 0.88, 0.05);
+  const seatSideMat = carMat(0x232c38, 0.9, 0.05);
+  for (const sx of [-1, 1]) {
+    const parts = [
+      [0.5, 0.15, 0.5, sx * 0.38, 0.5, 0.32, 0, seatMat],
+      [0.5, 0.13, 0.13, sx * 0.38, 0.56, 0.55, 0, seatMat],
+      [0.5, 0.58, 0.13, sx * 0.38, 0.82, 0.05, -0.12, seatMat],
+      [0.3, 0.18, 0.1, sx * 0.38, 1.16, -0.02, -0.12, seatSideMat],
+      [0.09, 0.42, 0.16, sx * 0.38 - 0.22, 0.82, 0.08, -0.12, seatSideMat],
+      [0.09, 0.42, 0.16, sx * 0.38 + 0.22, 0.82, 0.08, -0.12, seatSideMat]
+    ];
+    for (const [w, h, d, x, y, z, rx, mat] of parts) {
+      const part = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+      part.name = 'carSeat';
+      part.position.set(x, y, z);
+      part.rotation.x = rx;
+      part.castShadow = true;
+      g.add(part);
+    }
+  }
+  const consoleBox = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.28, 0.72), seatSideMat);
+  consoleBox.name = 'carConsole';
+  consoleBox.position.set(0, 0.55, 0.34);
+  g.add(consoleBox);
+}
 // The BMW M4 built from the real Quaternius sports-car model (CC0):
 // a proper car silhouette with a sloped hood, a curved roofline and
 // separate wheels, repainted in the car's colour, with the windows made
@@ -1742,7 +1781,7 @@ function buildModelM4(color) {
         o.material = paint;
       } else if (o.material && o.material.name === 'Windows') {
         const glass = o.material.clone();
-        glass.transparent = true; glass.opacity = 0.5; glass.color.set(0x10181f);
+        glass.transparent = true; glass.opacity = 0.32; glass.color.set(0x8fb8cc); glass.depthWrite = false; glass.side = THREE.DoubleSide;
         o.material = glass;
       } else if (o.material) {
         o.material = o.material.clone();
@@ -1775,12 +1814,7 @@ function buildModelM4(color) {
   // left, so the in-car view shows a real wheel and dash.
   const dash = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.14, 0.35), trimMat);
   dash.position.set(0, 0.95, 0.85); g.add(dash);
-  for (const sx of [-1, 1]) {
-    const seatBase = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.18, 0.48), trimMat);
-    seatBase.position.set(sx * 0.38, 0.6, 0.0); g.add(seatBase);
-    const seatBack = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.55, 0.14), trimMat);
-    seatBack.position.set(sx * 0.38, 0.88, -0.25); g.add(seatBack);
-  }
+  addCarSeats(g);
   const wheel = new THREE.Group();
   const rim = new THREE.Mesh(new THREE.TorusGeometry(0.19, 0.025, 8, 20), trimMat);
   wheel.add(rim);
@@ -1845,29 +1879,29 @@ export function buildCar(colorHex, opts) {
   g.userData.keepAlive = true;
   const bodyMat = paintMat(color);
   // A van has blue-tinted windows; other cars keep dark glass.
-  const glassMat = new THREE.MeshStandardMaterial({ color: type === 'van' ? 0x2f6fb5 : 0x1b2a36, roughness: 0.15, metalness: 0.7, transparent: true, opacity: 0.38, depthWrite: false });
+  const glassMat = new THREE.MeshStandardMaterial({ color: type === 'van' ? 0x5f9fd0 : 0x8fb8cc, roughness: 0.08, metalness: 0.1, transparent: true, opacity: 0.3, depthWrite: false, side: THREE.DoubleSide });
   const trimMat = carMat(0x1a1d20, 0.6, 0.3);
   const chromeMat = carMat(0xc8ccd0, 0.25, 0.9);
   // Proportions by type (length along z, width along x). cabZ is where
   // the cabin sits along the car: near the middle for a sedan, at the
   // front for a pickup truck (the bed is behind it), centred for a bus.
   const dims = type === 'van'
-    ? { len: 4.9, wid: 2.0, bodyH: 1.05, bodyY: 0.85, cabLen: 3.6, cabY: 1.55, cabH: 0.7, cabZ: -0.29, wheelR: 0.38 }
+    ? { len: 4.9, wid: 2.0, bodyH: 1.05, bodyY: 0.85, cabLen: 3.6, cabY: 1.54, cabH: 0.72, cabZ: -0.29, wheelR: 0.38 }
     : type === 'suv'
-    ? { len: 4.6, wid: 1.95, bodyH: 0.75, bodyY: 0.62, cabLen: 2.6, cabY: 1.25, cabH: 0.62, cabZ: -0.28, wheelR: 0.38 }
+    ? { len: 4.6, wid: 1.95, bodyH: 0.75, bodyY: 0.62, cabLen: 2.6, cabY: 1.28, cabH: 0.64, cabZ: -0.28, wheelR: 0.38 }
     : type === 'm4'
-    ? { len: 4.7, wid: 1.9, bodyH: 0.52, bodyY: 0.5, cabLen: 2.1, cabY: 1.02, cabH: 0.46, cabZ: -0.28, wheelR: 0.34 }
+    ? { len: 4.7, wid: 1.9, bodyH: 0.52, bodyY: 0.5, cabLen: 2.1, cabY: 1.08, cabH: 0.52, cabZ: -0.28, wheelR: 0.34 }
     : type === 'coupe'
-    ? { len: 4.5, wid: 1.85, bodyH: 0.5, bodyY: 0.5, cabLen: 2.0, cabY: 1.0, cabH: 0.45, cabZ: -0.27, wheelR: 0.33 }
+    ? { len: 4.5, wid: 1.85, bodyH: 0.5, bodyY: 0.5, cabLen: 2.0, cabY: 1.08, cabH: 0.52, cabZ: -0.27, wheelR: 0.33 }
     : type === 'taxi'
-    ? { len: 4.4, wid: 1.85, bodyH: 0.55, bodyY: 0.55, cabLen: 2.2, cabY: 1.08, cabH: 0.5, cabZ: -0.26, wheelR: 0.34 }
+    ? { len: 4.4, wid: 1.85, bodyH: 0.55, bodyY: 0.55, cabLen: 2.2, cabY: 1.1, cabH: 0.54, cabZ: -0.26, wheelR: 0.34 }
     : type === 'truck'
-    ? { len: 5.2, wid: 2.0, bodyH: 0.65, bodyY: 0.62, cabLen: 1.7, cabY: 1.2, cabH: 0.6, cabZ: 1.15, wheelR: 0.4 }
+    ? { len: 5.2, wid: 2.0, bodyH: 0.65, bodyY: 0.62, cabLen: 1.7, cabY: 1.22, cabH: 0.62, cabZ: 0.85, wheelR: 0.4 }
     : type === 'bus'
-    ? { len: 7.6, wid: 2.45, bodyH: 0.95, bodyY: 0.85, cabLen: 6.2, cabY: 1.6, cabH: 0.85, cabZ: 0, wheelR: 0.42 }
+    ? { len: 7.6, wid: 2.45, bodyH: 0.95, bodyY: 0.85, cabLen: 6.2, cabY: 1.62, cabH: 0.86, cabZ: 0, wheelR: 0.42 }
     : type === 'hatchback'
-    ? { len: 3.9, wid: 1.8, bodyH: 0.55, bodyY: 0.55, cabLen: 2.3, cabY: 1.05, cabH: 0.48, cabZ: -0.15, wheelR: 0.33 }
-    : { len: 4.4, wid: 1.85, bodyH: 0.55, bodyY: 0.55, cabLen: 2.2, cabY: 1.08, cabH: 0.5, cabZ: -0.26, wheelR: 0.34 };
+    ? { len: 3.9, wid: 1.8, bodyH: 0.55, bodyY: 0.55, cabLen: 2.3, cabY: 1.1, cabH: 0.54, cabZ: -0.15, wheelR: 0.33 }
+    : { len: 4.4, wid: 1.85, bodyH: 0.55, bodyY: 0.55, cabLen: 2.2, cabY: 1.11, cabH: 0.56, cabZ: -0.26, wheelR: 0.34 };
   const L = dims.len, W = dims.wid;
   // Lower body: the M4, the coupe, the van and now every car are built
   // from an extruded side profile (a sculpted silhouette with a sloped
@@ -1940,21 +1974,83 @@ export function buildCar(colorHex, opts) {
     const dome = new THREE.Mesh(new THREE.BoxGeometry(W * 0.34, 0.1, L * 0.24), bodyMat);
     dome.position.set(0, 0.85, L * 0.32); dome.rotation.x = 0.08; dome.castShadow = true; g.add(dome);
   }
-  // Cabin: glasshouse with a roof, set back from the nose, with a
-  // windscreen slope at the front and a rear window at the back. The
-  // cabin sits at cabZ: mid-car for a sedan, at the front for a truck.
-  const cabin = new THREE.Mesh(new THREE.BoxGeometry(W * 0.86, dims.cabH, dims.cabLen), glassMat);
-  cabin.name = 'carCabinGlass';
-  cabin.position.set(0, dims.cabY, dims.cabZ); cabin.castShadow = true; g.add(cabin);
-  const roof = new THREE.Mesh(new THREE.BoxGeometry(W * 0.8, 0.07, dims.cabLen * 0.82), bodyMat);
-  roof.position.set(0, dims.cabY + dims.cabH / 2 + 0.02, dims.cabZ); roof.castShadow = true; g.add(roof);
-  // Pillars: thin body-colour strips at the cabin corners so the glass
-  // reads as windows, not a solid dark box.
+  // Cabin: a real glasshouse, not a flat slab on four posts. The
+  // roof is a narrower crowned panel, the windshield and rear
+  // window slope into it, the side glass is separate light panels,
+  // and body-colour A, B and C pillars frame the windows. The
+  // driver and shaped seats show through the glass from second
+  // and third view.
+  const cabBottom = dims.cabY - dims.cabH / 2;
+  const cabTop = dims.cabY + dims.cabH / 2;
+  const roofLen = dims.cabLen * 0.66;
+  const roofZ = dims.cabZ - 0.04;
+  const roof = extrudedBody([
+    [-roofLen / 2, cabTop - 0.035],
+    [-roofLen / 2 + 0.2, cabTop + 0.035],
+    [roofLen / 2 - 0.2, cabTop + 0.035],
+    [roofLen / 2, cabTop - 0.035]
+  ], W * 0.7, bodyMat, 0.035);
+  roof.name = 'carRoof';
+  roof.position.z = roofZ;
+  g.add(roof);
+  const addGlass = (w, h, d, x, y, z, rx) => {
+    const glass = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), glassMat);
+    glass.name = 'carGlass';
+    glass.position.set(x, y, z);
+    glass.rotation.x = rx || 0;
+    g.add(glass);
+    return glass;
+  };
+  const addPillar = (x, z, rx, w) => {
+    const pillar = new THREE.Mesh(new THREE.BoxGeometry(w || 0.08, dims.cabH * 1.08, 0.1), bodyMat);
+    pillar.name = 'carPillar';
+    pillar.position.set(x, dims.cabY, z);
+    pillar.rotation.x = rx || 0;
+    pillar.castShadow = true;
+    g.add(pillar);
+    return pillar;
+  };
   for (const sx of [-1, 1]) {
-    const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.07, dims.cabH, 0.09), bodyMat);
-    pillar.position.set(sx * W * 0.42, dims.cabY, dims.cabZ + dims.cabLen * 0.38); g.add(pillar);
-    const pillarR = new THREE.Mesh(new THREE.BoxGeometry(0.07, dims.cabH, 0.09), bodyMat);
-    pillarR.position.set(sx * W * 0.42, dims.cabY, dims.cabZ - dims.cabLen * 0.38); g.add(pillarR);
+    addGlass(0.03, dims.cabH * 0.78, dims.cabLen * 0.76, sx * W * 0.425, dims.cabY, dims.cabZ, 0);
+    addPillar(sx * W * 0.425, dims.cabZ + dims.cabLen * 0.43, -0.42, 0.08);
+    addPillar(sx * W * 0.425, dims.cabZ - dims.cabLen * 0.43, 0.38, 0.11);
+    addPillar(sx * W * 0.43, 0, 0, 0.07);
+    const sill = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.09, dims.cabLen * 0.88), bodyMat);
+    sill.name = 'carWindowSill';
+    sill.position.set(sx * W * 0.43, cabBottom + 0.03, dims.cabZ);
+    g.add(sill);
+    const roofRail = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.07, roofLen), bodyMat);
+    roofRail.name = 'carRoofRail';
+    roofRail.position.set(sx * W * 0.37, cabTop + 0.01, roofZ);
+    g.add(roofRail);
+  }
+  addGlass(W * 0.76, dims.cabH * 1.02, 0.03, 0, dims.cabY, dims.cabZ + dims.cabLen * 0.43, -0.42);
+  addGlass(W * 0.76, dims.cabH * 0.98, 0.03, 0, dims.cabY, dims.cabZ - dims.cabLen * 0.43, 0.38);
+  // Door outlines and handles on both sides, so the cabin sits on
+  // real doors instead of a plain body side.
+  if (type !== 'van' && type !== 'bus') {
+    const doorFront = Math.min(0.92, dims.cabZ + dims.cabLen / 2 - 0.08);
+    const doorRear = Math.max(-0.32, dims.cabZ - dims.cabLen / 2 + 0.08);
+    const outlineMat = carMat(0x59616b, 0.65, 0.25);
+    for (const sx of [-1, 1]) {
+      const x = sx * (W / 2 + 0.012);
+      for (const z of [doorFront, doorRear]) {
+        const edge = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.42, 0.025), outlineMat);
+        edge.name = 'carDoorOutline';
+        edge.position.set(x, 0.58, z);
+        g.add(edge);
+      }
+      for (const y of [0.38, 0.78]) {
+        const edge = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.025, doorFront - doorRear), outlineMat);
+        edge.name = 'carDoorOutline';
+        edge.position.set(x, y, (doorFront + doorRear) / 2);
+        g.add(edge);
+      }
+      const handle = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.045, 0.2), chromeMat);
+      handle.name = 'carDoorHandle';
+      handle.position.set(sx * (W / 2 + 0.025), 0.76, doorRear + 0.18);
+      g.add(handle);
+    }
   }
   // A van's cabin is long, so one more pillar pair at the back divides
   // the side glass into two windows.
@@ -2091,9 +2187,9 @@ export function buildCar(colorHex, opts) {
   // so they read as real mirrors, not bumps on the cabin.
   for (const sx of [-1, 1]) {
     const stalk = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.04, 0.04), bodyMat);
-    stalk.position.set(sx * (W / 2 + 0.03), dims.cabY - 0.05, L * 0.12); g.add(stalk);
+    stalk.position.set(sx * (W / 2 + 0.03), dims.cabY - 0.05, Math.min(0.82, dims.cabZ + dims.cabLen / 2 - 0.1)); g.add(stalk);
     const mir = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.11, 0.2), bodyMat);
-    mir.position.set(sx * (W / 2 + 0.1), dims.cabY - 0.03, L * 0.12); g.add(mir);
+    mir.position.set(sx * (W / 2 + 0.1), dims.cabY - 0.03, Math.min(0.82, dims.cabZ + dims.cabLen / 2 - 0.1)); g.add(mir);
   }
   // A chrome strip along the side, and a licence plate at the rear.
   const strip = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.05, L * 0.7), chromeMat);
@@ -2118,16 +2214,17 @@ export function buildCar(colorHex, opts) {
   // Interior, visible through the glass: a dashboard, two front seats,
   // and a steering wheel on the left, so the car is a real car inside
   // as well as out. The wheel sits in front of the driver's seat.
-  const seatBaseY = dims.cabY - dims.cabH / 2 + 0.08;
+  // The seats sit where the driver sits (seat base y 0.35, driver at
+  // z 0.35), fully inside the cabin in every car type. The old seat
+  // height came from cabY, which put the seat back top above the
+  // roof line in every type, so the chair poked outside the body,
+  // and the seat sat behind the driver instead of under him.
   const dash = new THREE.Mesh(new THREE.BoxGeometry(W * 0.8, 0.14, 0.35), trimMat);
-  dash.position.set(0, dims.cabY - 0.1, L * 0.14); g.add(dash);
-  for (const sx of [-1, 1]) {
-    const seatBase = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.18, 0.48), trimMat);
-    seatBase.position.set(sx * 0.38, seatBaseY, -0.05); g.add(seatBase);
-    const seatBack = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.55, 0.14), trimMat);
-    seatBack.position.set(sx * 0.38, seatBaseY + 0.28, -0.3); g.add(seatBack);
-  }
-  const steerY = dims.cabY + 0.08, steerZ = L * 0.1;
+  dash.name = 'carDashboard';
+  dash.position.set(0, dims.cabY - 0.12, Math.min(0.78, dims.cabZ + dims.cabLen / 2 - 0.18));
+  g.add(dash);
+  addCarSeats(g);
+  const steerY = 1.02, steerZ = 0.62;
   const wheel = new THREE.Group();
   const rim = new THREE.Mesh(new THREE.TorusGeometry(0.19, 0.025, 8, 20), trimMat);
   wheel.add(rim);
@@ -2148,7 +2245,7 @@ export function buildCar(colorHex, opts) {
   // the top of the frame. The seat is the same in every car type, so
   // the eye point is a fixed vector, not cabY-dependent.
   g.userData.steerPos = new THREE.Vector3(-0.38, steerY, steerZ);
-  g.userData.headPos = new THREE.Vector3(-0.38, dims.cabY + 0.02, 0.3);
+  g.userData.headPos = new THREE.Vector3(-0.38, 1.1, 0.35);
   g.userData.eyePos = new THREE.Vector3(-0.38, 1.22, 0.53);
   g.traverse(oo => { oo.userData.keepAlive = true; });
   return g;
