@@ -103,6 +103,7 @@ let avatarMixer = null;
 let avatarWalkAction = null;
 let avatarIdleAction = null;
 let avatarMoveAction = null; // 'walk' | 'idle' | null
+let avatarRunBlend = 0; // 0 walk pose, 1 full run pose, eased
 let avatarRootBone = null;
 let avatarRootRest = null;
 let avatarBones = null; // Map of bone name -> bone
@@ -896,6 +897,7 @@ export function setAvatarPose(pose) {
     // Rigged: stop any walk/idle so it cannot overwrite the pose.
     try { if (avatarMixer) avatarMixer.stopAllAction(); } catch (e) { /* ignore */ }
     avatarMoveAction = null;
+    avatarRunBlend = 0;
     a.rotation.x = 0; a.rotation.z = 0;
     if (pose === 'lie') {
       // Lie flat on the back: rotate the group so the head (+y) points
@@ -972,13 +974,83 @@ function updateSneakers() {
     } catch (e) { /* ignore */ }
   }
 }
+// Run pose state for probes and diagnostics. The Ara player model
+// carries Walk and Idle clips but no Run clip, so running is a
+// procedural overlay on the Walk cycle (see applyRunOverlay).
+export function getAvatarMoveState() {
+  return {
+    action: avatarMoveAction,
+    runBlend: avatarRunBlend,
+    walkTimeScale: avatarWalkAction ? avatarWalkAction.timeScale : null,
+    clip: avatarRunBlend > 0.05 ? 'Walk+run-overlay' : (avatarMoveAction === 'walk' ? 'Walk' : 'Idle'),
+  };
+}
+// The run overlay. Shift used to play the Walk clip 1.9x faster, which
+// read as fast walking, not running. Now the stride itself changes:
+// thighs swing wider, knees lift higher, arms pump opposite the legs
+// with elbows bent, and the trunk leans into the run. The overlay
+// reads the Walk clip's own leg swing each frame (foot separation in
+// avatar space), so it always adds to the stride instead of fighting
+// it, whatever phase the clip is in. Deltas follow the sit-pose
+// convention: degrees about each bone's local X axis, applied after
+// the mixer (which re-sets the bones next frame, so nothing builds up).
+// Cadence: ground speed is RUN_MULT (1.9x) and the overlay lengthens
+// the stride by about RUN_STRIDE_MULT, so the clip only needs to run
+// RUN_MULT / RUN_STRIDE_MULT faster for the feet to match the ground
+// with no sliding.
+const RUN_STRIDE_MULT = 1.45; // measured foot separation, run vs walk
+function applyRunOverlay(blend) {
+  if (!avatarBones || blend <= 0.01) return;
+  const a = getAvatar();
+  try { a.updateMatrixWorld(true); } catch (e) { /* matrix is best effort */ }
+  const local = (name) => {
+    const bone = avatarBones.get(name);
+    if (!bone) return null;
+    const v = new THREE.Vector3();
+    bone.getWorldPosition(v);
+    return a.worldToLocal(v);
+  };
+  const lf = local('LeftFoot'), rf = local('RightFoot');
+  if (!lf || !rf) return;
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  // +1 when the left foot is fully forward, -1 when the right is.
+  const s = clamp((lf.z - rf.z) / 0.45, -1, 1);
+  const liftL = clamp((lf.y - 0.08) / 0.18, 0, 1);
+  const liftR = clamp((rf.y - 0.08) / 0.18, 0, 1);
+  const deg = THREE.MathUtils.degToRad;
+  const delta = (name, d) => {
+    const bone = avatarBones.get(name);
+    if (!bone) return;
+    const dq = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), deg(d * blend));
+    bone.quaternion.multiply(dq);
+  };
+  // Longer stride: forward thigh reaches further, back thigh drives
+  // further behind, swinging knee lifts and folds.
+  delta('LeftUpLeg', 12 * s); delta('RightUpLeg', -12 * s);
+  delta('LeftLeg', -18 * liftL); delta('RightLeg', -18 * liftR);
+  // Arms pump opposite the legs, elbows bent like a runner.
+  delta('LeftArm', -30 * s); delta('RightArm', 30 * s);
+  delta('LeftForeArm', -45); delta('RightForeArm', -45);
+  // Forward lean through the trunk, head countered so he looks ahead.
+  delta('Spine', 5); delta('Spine1', 4); delta('Spine2', 3);
+  delta('Neck', -3); delta('Head', -7);
+  // A touch of flight: the body rises as the legs pass each other.
+  if (avatarRootBone && avatarRig) {
+    const rigScale = avatarRig.scale.x || 1;
+    avatarRootBone.position.y += blend * (0.012 + 0.035 * (1 - Math.abs(s))) / rigScale;
+  }
+}
 // Walk: the rigged model plays its embedded Walk clip (feet stepping,
-// not gliding) and Idle when still; the procedural fallback swings its
-// limbs. Only runs while the avatar is standing/walking.
+// not gliding) and Idle when still; running adds the run overlay and
+// a matched cadence. The procedural fallback swings its limbs with
+// the same wider, faster run cycle. Only runs while standing.
 export function updateAvatarWalk(moving, dt, running) {
+  const d = dt || 0.016;
+  const runTarget = (moving && running) ? 1 : 0;
+  avatarRunBlend += (runTarget - avatarRunBlend) * Math.min(1, d * 7);
+  if (Math.abs(runTarget - avatarRunBlend) < 0.01) avatarRunBlend = runTarget;
   if (avatarRigged && avatarRig) {
     if (avatarPose !== 'stand' || !avatarMixer) return;
-    const d = dt || 0.016;
     try {
       const want = moving ? 'walk' : 'idle';
       if (avatarMoveAction !== want) {
@@ -989,9 +1061,14 @@ export function updateAvatarWalk(moving, dt, running) {
         }
         avatarMoveAction = want;
       }
-      // Run at run pace: the Walk clip at 1x while the body moves at
-      // RUN_MULT would glide, so match the clip to the speed.
-      if (avatarWalkAction) avatarWalkAction.timeScale = running ? RUN_MULT : 1;
+      // Cadence matched to ground speed: stride lengthens by
+      // RUN_STRIDE_MULT under the overlay, so the clip speeds up by
+      // RUN_MULT / RUN_STRIDE_MULT (about 1.31x), not the full 1.9x.
+      // Feet stay planted instead of sliding, and the cycle reads as
+      // running rather than fast walking.
+      if (avatarWalkAction) {
+        avatarWalkAction.timeScale = 1 + (RUN_MULT / RUN_STRIDE_MULT - 1) * avatarRunBlend;
+      }
       avatarMixer.update(d);
       // The Walk clip moves the root bone forward as it walks; pin the
       // root back to its rest spot so the avatar walks in place and the
@@ -1000,6 +1077,7 @@ export function updateAvatarWalk(moving, dt, running) {
         avatarRootBone.position.x = avatarRootRest.x;
         avatarRootBone.position.z = avatarRootRest.z;
       }
+      if (moving) applyRunOverlay(avatarRunBlend);
       // Sneakers follow the feet after the mixer and the root pin.
       updateSneakers();
     } catch (e) { /* ignore */ }
@@ -1008,16 +1086,20 @@ export function updateAvatarWalk(moving, dt, running) {
   const p = avatarParts;
   if (!p || avatarPose !== 'stand') return;
   if (moving) {
-    avatarWalkPhase += dt * 7 * (running ? RUN_MULT : 1);
+    const b = avatarRunBlend;
+    avatarWalkPhase += d * 7 * (1 + (RUN_MULT / RUN_STRIDE_MULT - 1) * b);
     const s = Math.sin(avatarWalkPhase);
-    p.legL.hip.rotation.x = s * 0.55;
-    p.legR.hip.rotation.x = -s * 0.55;
-    p.legL.knee.rotation.x = Math.max(0, -s) * 0.7;
-    p.legR.knee.rotation.x = Math.max(0, s) * 0.7;
-    p.armL.shoulder.rotation.x = -s * 0.45;
-    p.armR.shoulder.rotation.x = s * 0.45;
-    p.armL.elbow.rotation.x = -0.25;
-    p.armR.elbow.rotation.x = -0.25;
+    const hipAmp = 0.55 + 0.35 * b;
+    const kneeAmp = 0.7 + 0.55 * b;
+    const armAmp = 0.45 + 0.4 * b;
+    p.legL.hip.rotation.x = s * hipAmp;
+    p.legR.hip.rotation.x = -s * hipAmp;
+    p.legL.knee.rotation.x = Math.max(0, -s) * kneeAmp;
+    p.legR.knee.rotation.x = Math.max(0, s) * kneeAmp;
+    p.armL.shoulder.rotation.x = -s * armAmp;
+    p.armR.shoulder.rotation.x = s * armAmp;
+    p.armL.elbow.rotation.x = -0.25 - 0.75 * b;
+    p.armR.elbow.rotation.x = -0.25 - 0.75 * b;
   } else {
     // Ease back to neutral when still.
     const k = 0.15;
@@ -1177,17 +1259,72 @@ export function applyPlayerPresence(o) {
 // RUN_MULT is shared by moveDelta and updateAvatarWalk, so the legs
 // step at run pace instead of gliding.
 const RUN_MULT = 1.9;
+// Arrow keys are movement keys, not page-scroll keys. Keep the page
+// still while the game has focus, but leave arrows alone in text
+// fields so typing and form editing keep their normal behaviour.
+const ARROW_KEYS = new Set(['arrowup', 'arrowdown', 'arrowleft', 'arrowright']);
+function stopArrowScroll(e) {
+  const tag = (e.target && e.target.tagName) || '';
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable)) return;
+  if (ARROW_KEYS.has(String(e.key || '').toLowerCase())) e.preventDefault();
+}
+if (typeof addEventListener === 'function') {
+  addEventListener('keydown', stopArrowScroll);
+  addEventListener('keyup', stopArrowScroll);
+}
 export function moveDelta(keys, yaw, speed) {
   let f = 0, s = 0;
-  if (keys['w']) f += 1;
-  if (keys['s']) f -= 1;
-  if (keys['d']) s += 1;
-  if (keys['a']) s -= 1;
+  if (keys['w'] || keys['arrowup']) f += 1;
+  if (keys['s'] || keys['arrowdown']) f -= 1;
+  if (keys['d'] || keys['arrowright']) s += 1;
+  if (keys['a'] || keys['arrowleft']) s -= 1;
   if (!f && !s) return { dx: 0, dz: 0, f: 0, s: 0 };
   const sp = speed * (keys['shift'] ? RUN_MULT : 1);
   const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
   const rx = Math.cos(yaw), rz = -Math.sin(yaw);
   return { dx: (fx * f + rx * s) * sp, dz: (fz * f + rz * s) * sp, f, s };
+}
+
+
+// ---------- Driving camera ----------
+// One camera for every car context: prologue, rental, mission and
+// lot drives, Astoria drive-out, and the parked seats. The car model
+// faces local +z and the driver sits on local -x. Third person starts
+// behind and above the driver's side, looking past the cabin, so the
+// seated character is visible through the side and rear glass instead
+// of being hidden by the roof from dead astern. Dragging orbits this
+// offset around the car; pitch raises or lowers it. First person sits
+// at the seated eye point and hides the driver model so the head does
+// not fill the frame. The seat itself is never moved here.
+export function positionDriveCamera(camera, car, view, orbitYaw, orbitPitch) {
+  if (!camera || !car) return false;
+  try { car.updateMatrixWorld(true); } catch (e) { /* matrix is best effort */ }
+  const driver = getAvatar();
+  if (driver && driver.parent === car) driver.visible = view !== 'incar';
+  if (view === 'incar') {
+    const eye = car.userData && (car.userData.eyePos || car.userData.headPos);
+    if (!eye) return false;
+    const head = car.localToWorld(eye.clone());
+    const ahead = car.localToWorld(new THREE.Vector3(eye.x, 1.0, eye.z + 20));
+    camera.position.copy(head);
+    camera.rotation.order = 'YXZ';
+    camera.lookAt(ahead);
+    return true;
+  }
+  const yaw = isFinite(orbitYaw) ? orbitYaw : 0;
+  const pitch = isFinite(orbitPitch) ? orbitPitch : 0;
+  const baseX = -2.05, baseZ = -4.9;
+  const cosY = Math.cos(yaw), sinY = Math.sin(yaw);
+  const camLocal = new THREE.Vector3(
+    baseX * cosY + baseZ * sinY,
+    Math.max(1.45, Math.min(4.1, 2.45 + pitch * 1.1)),
+    -baseX * sinY + baseZ * cosY
+  );
+  const targetLocal = new THREE.Vector3(-0.2, 1.02, 0.45 + Math.max(0, cosY) * 1.4);
+  camera.position.copy(car.localToWorld(camLocal));
+  camera.rotation.order = 'YXZ';
+  camera.lookAt(car.localToWorld(targetLocal));
+  return true;
 }
 
 // ---------- Wall collision ----------
@@ -1593,7 +1730,7 @@ export function buildCar(colorHex, opts) {
   g.userData.keepAlive = true;
   const bodyMat = paintMat(color);
   // A van has blue-tinted windows; other cars keep dark glass.
-  const glassMat = new THREE.MeshStandardMaterial({ color: type === 'van' ? 0x2f6fb5 : 0x10181f, roughness: 0.15, metalness: 0.7, transparent: true, opacity: 0.55 });
+  const glassMat = new THREE.MeshStandardMaterial({ color: type === 'van' ? 0x2f6fb5 : 0x1b2a36, roughness: 0.15, metalness: 0.7, transparent: true, opacity: 0.38, depthWrite: false });
   const trimMat = carMat(0x1a1d20, 0.6, 0.3);
   const chromeMat = carMat(0xc8ccd0, 0.25, 0.9);
   // Proportions by type (length along z, width along x). cabZ is where
@@ -1692,6 +1829,7 @@ export function buildCar(colorHex, opts) {
   // windscreen slope at the front and a rear window at the back. The
   // cabin sits at cabZ: mid-car for a sedan, at the front for a truck.
   const cabin = new THREE.Mesh(new THREE.BoxGeometry(W * 0.86, dims.cabH, dims.cabLen), glassMat);
+  cabin.name = 'carCabinGlass';
   cabin.position.set(0, dims.cabY, dims.cabZ); cabin.castShadow = true; g.add(cabin);
   const roof = new THREE.Mesh(new THREE.BoxGeometry(W * 0.8, 0.07, dims.cabLen * 0.82), bodyMat);
   roof.position.set(0, dims.cabY + dims.cabH / 2 + 0.02, dims.cabZ); roof.castShadow = true; g.add(roof);
