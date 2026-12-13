@@ -10,7 +10,7 @@ import { initFlashlight, toggleFlashlight, updateFlashlight } from './flashlight
 import { runHoldQTE } from './qte.js';
 import { showActionBanner, hideActionBanner, flashScreen, dist2D, makeActionMarker } from './action.js';
 import { grantPayout } from './economy.js';
-import { moveDelta, applyPlayerPresence, beginPlayerFrame, setPlayerPos, getPlayerPos, setThirdPerson, isThirdPerson, resolveMove, paintFaceOnMesh, addSkinToneVariation, addJointedFingers, addFaceFeatures, FIST_SCALE } from './player.js';
+import { moveDelta, applyPlayerPresence, beginPlayerFrame, setPlayerPos, getPlayerPos, setThirdPerson, isThirdPerson, getCameraView, setCameraView, resolveMove, paintFaceOnMesh, addSkinToneVariation, addJointedFingers, addFaceFeatures, FIST_SCALE } from './player.js';
 // THE LAST SIGNAL - Act I: The 4 Train - 3D prototype
 // Original short dialogue in the spirit of the script; no long verbatim copying.
 // Sealed choice: hidden until reveal. In demo mode it is simulated locally;
@@ -1424,8 +1424,8 @@ function updateTrainSeatPrompt() {
 }
 function sitDown(seat) {
   if (!seat || trainSeated) return;
-  trainSeated = { side: seat.side, z: seat.z, yaw: state.yaw, pitch: state.pitch, standX: seat.side * 0.7, standZ: seat.z, wasThird: false };
-  try { trainSeated.wasThird = isThirdPerson(); if (trainSeated.wasThird) setThirdPerson(false); } catch (e) { /* camera mode is best effort */ }
+  trainSeated = { side: seat.side, z: seat.z, yaw: state.yaw, pitch: state.pitch, standX: seat.side * 0.7, standZ: seat.z, wasThird: false, wasView: 3 };
+  try { trainSeated.wasView = getCameraView(); trainSeated.wasThird = isThirdPerson(); if (trainSeated.wasThird) setThirdPerson(false); } catch (e) { /* camera mode is best effort */ }
   try { setPlayerPos(seat.side * 1.21, seat.z); } catch (e) { /* ignore */ }
   state.yaw = 0; state.pitch = 0; // face forward along the train, direction of travel (-z)
   toast('You take a seat. Press E or tap Stand up to get up again.');
@@ -1436,7 +1436,7 @@ function standUp() {
   const s = trainSeated; trainSeated = null;
   try { setPlayerPos(s.standX, s.standZ); } catch (e) { /* ignore */ }
   state.yaw = s.yaw; state.pitch = s.pitch;
-  try { if (s.wasThird) setThirdPerson(true); } catch (e) { /* ignore */ }
+  try { if (s.wasThird) setCameraView(s.wasView || 3); } catch (e) { /* ignore */ }
   updateTrainSeatPrompt();
 }
 function toggleTrainSeat() {
