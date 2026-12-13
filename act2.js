@@ -1458,6 +1458,7 @@ function getInParkedCar() {
 }
 export function returnToParkedCar() {
   if (lotCarPlaceKey && arrivalCar && arrivalGroup && !travelActive) {
+    clearStaleOnFootBlockers();
     atParkedLot = true;
     arrivalSavedMissionVis = [mission1.visible, mission2.visible, mission3.visible];
     mission1.visible = false; mission2.visible = false; mission3.visible = false;
@@ -4117,7 +4118,7 @@ let travelMilesPerMetre = 0; // miles covered per metre driven forward on this l
 let driveSpeed = 0, driveView = 'chase';
 const DRIVE_LANE_X = 4.5; // right lane, the player's direction of travel
 const DRIVE_ROAD_HALF = 7.5; // half the road width: the road runs x -7.5 to 7.5
-const DRIVE_REVERSE_MAX = 4, DRIVE_STEER_SPEED = 2.5, DRIVE_STEER_MAX = 6.0;
+const DRIVE_REVERSE_MAX = 4, DRIVE_STEER_SPEED = 2.5, DRIVE_STEER_MAX = 5.7; // parked row at x 7.6: car edge 6.53 stays clear
 let driveCarX = DRIVE_LANE_X; // the car's lateral position on the road
 const driveKeys = {};
 let drivePedalGas = false, drivePedalBrake = false;
@@ -5807,6 +5808,7 @@ function setAstoriaCarBox(on) {
   }
 }
 function showRealAstoria() {
+  clearStaleOnFootBlockers();
   if (!astoriaGroup) {
     const built = buildAstoriaReal(scene);
     astoriaGroup = built.group;
@@ -5963,7 +5965,7 @@ function showDriveControls() {
     hold(document.getElementById('driveBrakeBtn'), () => { drivePedalBrake = true; }, () => { drivePedalBrake = false; });
     document.getElementById('driveViewBtn').onclick = () => toggleDriveView();
     document.getElementById('driveHornBtn').onclick = () => { try { sfxHorn(1); } catch (e) { /* horn is decoration */ } };
-    document.getElementById('driveSkipBtn').onclick = () => { if (lotEntryActive) finishLotEntryDrive(true); else if (lotExitActive) finishLotExitDrive(); else if (travelActive) endTravelDrive(true); };
+    document.getElementById('driveSkipBtn').onclick = () => { if (lotEntryActive) finishLotEntryDrive(true); else if (lotExitActive) finishLotExitDrive({ skip: true }); else if (travelActive) endTravelDrive(true); };
   }
   driveControlsEl.style.display = 'block';
   const vb = document.getElementById('driveViewBtn');
@@ -5972,6 +5974,265 @@ function showDriveControls() {
 function hideDriveControls() {
   if (driveControlsEl) driveControlsEl.style.display = 'none';
   drivePedalGas = false; drivePedalBrake = false;
+}
+
+
+// ---------- Lot driving collision ----------
+// Driving in a lot (entry and exit) is real driving: the car stops
+// at parked cars, people, pumps, posts and building faces instead
+// of entering them. Boxes are collected fresh each frame from the
+// scene the car is in, so moving people stay current. The car's own
+// bay box is left out (he is driving out of it, or into it), and a
+// fence or wall box that crosses the DRIVE OUT gate corridor is
+// left out too, because the gate is the opening in it.
+let lotExitParent = null, lotEntryParent = null;
+// Continuous drive-out state: the road is built and placed beyond
+// the gate before he drives out, so joining it is driving, not a
+// scene cut. The lot stays visible behind him until he is well
+// onto the road, then it is hidden out of sight.
+let lotExitRoadPrepared = false;
+let travelJoinGroups = [];
+let travelJoinGateMesh = null;
+let travelJoinHidden = [];
+let travelJoinParkedBoxes = [];
+function rectsOverlap(a, b) {
+  return a.x0 < b.x1 - 0.01 && a.x1 > b.x0 + 0.01 && a.z0 < b.z1 - 0.01 && a.z1 > b.z0 + 0.01;
+}
+function rectOverlapArea(a, boxes) {
+  let area = 0;
+  for (const b of boxes) {
+    const ox = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0);
+    const oz = Math.min(a.z1, b.z1) - Math.max(a.z0, b.z0);
+    if (ox > 0 && oz > 0) area += ox * oz;
+  }
+  return area;
+}
+function collectLotBoxes(parent, selfCar, gate) {
+  const boxes = [];
+  if (parent && parent.children) {
+    for (const c of parent.children) {
+      if (!c || c === selfCar || !c.userData || !c.userData.headPos) continue;
+      boxes.push(carBoxAt(c.position.x, c.position.z, c.rotation.y));
+    }
+  }
+  let statics = [];
+  if (parent === mission1) statics = mission1Colliders.filter(b => (parkedLotBoxes[1] || []).indexOf(b) < 0);
+  else if (parent === mission2) statics = mission2Colliders.filter(b => (parkedLotBoxes[2] || []).indexOf(b) < 0);
+  else if (parent === mission3) statics = mission3Colliders.filter(b => (parkedLotBoxes[3] || []).indexOf(b) < 0);
+  else if (astoriaActive && parent === astoriaGroup) statics = astoriaColliders.filter(b => b !== astoriaCarBox);
+  else if (parent === arrivalGroup) {
+    statics = [
+      { x0: -11, z0: -13, x1: 11, z1: -6.8 },
+      { x0: -2.35, z0: -4.25, x1: -1.65, z1: -3.75 },
+      { x0: 1.65, z0: -4.25, x1: 2.35, z1: -3.75 },
+      { x0: -5.15, z0: -6.65, x1: -4.85, z1: -6.35 },
+      { x0: 4.85, z0: -6.65, x1: 5.15, z1: -6.35 },
+      { x0: -5.15, z0: -2.65, x1: -4.85, z1: -2.35 },
+      { x0: 4.85, z0: -2.65, x1: 5.15, z1: -2.35 },
+      { x0: 4.2, z0: 0.2, x1: 4.8, z1: 0.8 },
+      { x0: -4.9, z0: 0.1, x1: -4.1, z1: 0.9 }
+    ];
+  }
+  for (const b of statics) {
+    if (gate) {
+      const crossesEdge = gate.dir === 1 ? (b.z0 < gate.edge + 3.2 && b.z1 > gate.edge - 0.5)
+        : (b.z1 > gate.edge - 3.2 && b.z0 < gate.edge + 0.5);
+      const inCorridor = b.x0 < gate.x + 1.35 && b.x1 > gate.x - 1.35;
+      // Only a long boundary box (a fence or wall) is opened by the
+      // gate; a small box in the corridor stays solid.
+      if (crossesEdge && inCorridor && (b.x1 - b.x0) > 4) continue;
+    }
+    boxes.push(b);
+  }
+  try { for (const b of activePersonBoxes()) boxes.push(b); } catch (e) { /* people are best effort */ }
+  return boxes;
+}
+// Move the car, sliding along whatever it meets: full move first,
+// then each axis alone, then turning in place. A move that only
+// reduces an overlap he started in is allowed, so a car parked
+// tight against a box can always drive away from it.
+function resolveLotMove(oldX, oldZ, oldYaw, newX, newZ, newYaw, boxes) {
+  const clear = (x, z, yaw) => rectOverlapArea(carBoxAt(x, z, yaw), boxes) <= 0.001;
+  if (clear(newX, newZ, newYaw)) return { x: newX, z: newZ, yaw: newYaw, hit: false };
+  const oldRect = carBoxAt(oldX, oldZ, oldYaw);
+  const oldArea = rectOverlapArea(oldRect, boxes);
+  if (oldArea > 0.001) {
+    // Escape only if the overlap with every single box stays the
+    // same or shrinks: a total-area test let the car slip through a
+    // person when a passing traffic car's overlap left the total.
+    const newRect = carBoxAt(newX, newZ, newYaw);
+    let escapes = true;
+    for (const b of boxes) {
+      if (rectOverlapArea(newRect, [b]) > rectOverlapArea(oldRect, [b]) + 0.001) { escapes = false; break; }
+    }
+    if (escapes) return { x: newX, z: newZ, yaw: newYaw, hit: true };
+  }
+  if (clear(newX, oldZ, newYaw)) return { x: newX, z: oldZ, yaw: newYaw, hit: true };
+  if (clear(oldX, newZ, newYaw)) return { x: oldX, z: newZ, yaw: newYaw, hit: true };
+  if (clear(oldX, oldZ, newYaw)) return { x: oldX, z: oldZ, yaw: newYaw, hit: true };
+  return { x: oldX, z: oldZ, yaw: oldYaw, hit: true };
+}
+
+// Place the real road beyond the DRIVE OUT gate before the exit
+// starts. The road runs in the direction the car faces (he either
+// drives forward through the gate, or reverses out facing the road
+// he will join), offset to the side of the place so it passes
+// beside the building instead of through it. The driveway apron
+// meets the road edge, so he drives out, steers into his lane and
+// keeps going in the same car, with the same camera, speed and
+// held keys. Nothing cuts or jumps at the gate.
+function prepareJoinRoad(toKey, car, gate, dir, parent) {
+  try {
+    buildTravelScene();
+    applyDriveArea(toKey);
+    const host = parent || scene;
+    host.updateMatrixWorld(true);
+    car.updateWorldMatrix(true, false);
+    const crossing = host.localToWorld(new THREE.Vector3(gate.x, 0, gate.z + dir * 2.3));
+    const forward = new THREE.Vector3(0, 0, 1).applyQuaternion(car.getWorldQuaternion(new THREE.Quaternion()));
+    forward.y = 0;
+    if (forward.lengthSq() < 0.01) forward.set(0, 0, dir);
+    forward.normalize();
+    const side = gate.x >= 0 ? 1 : -1;
+    const desiredLocalX = -side * 9;
+    travelGroup.rotation.set(0, Math.atan2(-forward.x, -forward.z), 0);
+    const localPoint = new THREE.Vector3(desiredLocalX, 0, 0).applyEuler(travelGroup.rotation);
+    travelGroup.position.copy(crossing).sub(localPoint);
+    travelGroup.visible = true;
+    // Traffic and people start well down the road, never in the
+    // joining lane at the gate.
+    travelCars.forEach((c, i) => {
+      c.signal = null; c.phase = null; c.phaseUntil = 0;
+      c.nextSignal = 2 + Math.random() * 4; c.honkAt = 0;
+      c.group.position.x = c.baseX;
+      c.group.position.z = -42 - i * 40 - Math.random() * 8;
+      updateCarSignal(c, 0);
+    });
+    for (const p of travelPedestrians) {
+      if (p.z > -34) {
+        p.z -= 52;
+        if (p.group) p.group.position.z = p.z;
+      }
+    }
+    // Parked cars near the join move down the road with their
+    // collision boxes, so the lane he steers into is clear.
+    travelJoinParkedBoxes = travelParkedBoxes.filter(b => b.z1 > -42);
+    travelParkedBoxes = travelParkedBoxes.filter(b => b.z1 <= -42);
+    for (const c of travelGroup.children) {
+      if (c && c.userData && c.userData.headPos && c.position.z > -42) c.position.z -= 58;
+    }
+    // Roadside dressing beside the first stretch would stand inside
+    // the lot or the building he is leaving. Hold it back until he
+    // is well onto the road and it is behind him.
+    travelJoinHidden = [];
+    travelGroup.updateMatrixWorld(true);
+    const hideNear = (obj) => {
+      if (!obj || obj === travelGroup) return;
+      const wp = new THREE.Vector3();
+      obj.getWorldPosition(wp);
+      const lp = travelGroup.worldToLocal(wp.clone());
+      if (obj.visible && lp.z > -52 && Math.abs(lp.x) > 8.3) {
+        obj.visible = false;
+        travelJoinHidden.push(obj);
+        return;
+      }
+      for (const child of [...(obj.children || [])]) hideNear(child);
+    };
+    for (const child of [...travelGroup.children]) hideNear(child);
+    lotExitRoadPrepared = true;
+  } catch (e) {
+    lotExitRoadPrepared = false;
+    if (travelGroup) travelGroup.visible = false;
+  }
+}
+function cancelPreparedJoinRoad() {
+  lotExitRoadPrepared = false;
+  for (const obj of travelJoinHidden) { try { obj.visible = true; } catch (e) { /* ignore */ } }
+  travelJoinHidden = [];
+  if (travelJoinParkedBoxes.length) {
+    travelParkedBoxes = travelParkedBoxes.concat(travelJoinParkedBoxes);
+    travelJoinParkedBoxes = [];
+  }
+  if (travelGroup && !travelActive) {
+    travelGroup.visible = false;
+    travelGroup.position.set(0, 0, 0);
+    travelGroup.rotation.set(0, 0, 0);
+  }
+}
+// Once he is well onto the road, the place he left is behind him:
+// hide it, the gate and the held-back roadside dressing returns.
+function finishJoinRoad() {
+  if (!travelJoinGroups.length && !travelJoinGateMesh && !travelJoinHidden.length) return;
+  for (const g of travelJoinGroups) { try { g.visible = false; } catch (e) { /* ignore */ } }
+  travelJoinGroups = [];
+  if (travelJoinGateMesh) {
+    try { (travelJoinGateMesh.parent || scene).remove(travelJoinGateMesh); } catch (e) { /* ignore */ }
+    travelJoinGateMesh = null;
+  }
+  for (const obj of travelJoinHidden) { try { obj.visible = true; } catch (e) { /* ignore */ } }
+  travelJoinHidden = [];
+  if (travelJoinParkedBoxes.length) {
+    travelParkedBoxes = travelParkedBoxes.concat(travelJoinParkedBoxes);
+    travelJoinParkedBoxes = [];
+  }
+  atParkedLot = false;
+  astoriaActive = false;
+  try { setAstoriaCarBox(false); } catch (e) { /* ignore */ }
+}
+// An on-foot scene must never inherit a drive, a parked seat, a
+// climb or held keys from wherever he was before. Any one of those
+// left set owns the frame or eats the keys, and the new scene
+// reads as frozen: he stands still and WASD does nothing. Clear
+// them all before he is put on his feet.
+function clearStaleOnFootBlockers() {
+  try { if (lotExitActive) endLotExitPhase(); } catch (e) { /* ignore */ }
+  try { if (lotEntryActive) endLotEntryPhase(); } catch (e) { /* ignore */ }
+  cancelPreparedJoinRoad();
+  if (travelActive) {
+    travelActive = false; window.__lsTravelActive = false;
+    if (driveKeyHandler) { try { removeEventListener('keydown', driveKeyHandler); } catch (e) { /* ignore */ } driveKeyHandler = null; }
+    if (driveKeyUpHandler) { try { removeEventListener('keyup', driveKeyUpHandler); } catch (e) { /* ignore */ } driveKeyUpHandler = null; }
+    driveSpeed = 0;
+  }
+  if (travelGroup) travelGroup.visible = false;
+  travelJoinGroups = [];
+  if (travelJoinGateMesh) {
+    try { (travelJoinGateMesh.parent || scene).remove(travelJoinGateMesh); } catch (e) { /* ignore */ }
+    travelJoinGateMesh = null;
+  }
+  parkedSeatActive = false; parkedSeat = null;
+  if (getOutCbTimer) { clearTimeout(getOutCbTimer); getOutCbTimer = null; }
+  hideGetOutButton();
+  hideGetInButton();
+  atParkedLot = false;
+  astoriaActive = false;
+  try { setAstoriaCarBox(false); } catch (e) { /* ignore */ }
+  inValveRoom = false;
+  try {
+    if (catwalkClimb) { dismissQTE(); catwalkClimb = null; }
+    climbHolding = false; catwalkGroundY = 0; catwalkDownHeld = false;
+    endClimbCamera(); hideCatwalkDownBtn();
+  } catch (e) { /* climb state is best effort */ }
+  for (const k in keys) keys[k] = false;
+  suppressedKeys.clear();
+  drivePedalGas = false; drivePedalBrake = false;
+  lotExitKeys = {}; lotEntryKeys = {};
+  try { document.getElementById('dialogue').classList.add('hidden'); } catch (e) { /* ignore */ }
+  try {
+    const briefing = document.getElementById('missionBriefing');
+    if (briefing) briefing.style.display = 'none';
+  } catch (e) { /* ignore */ }
+  if (travelMapEl) travelMapEl.style.display = 'none';
+  try { hideDriveControls(); } catch (e) { /* ignore */ }
+  hideDriveHood();
+  try {
+    const driver = getAvatar();
+    detachAvatar();
+    setAvatarPose('stand');
+    driver.scale.set(1, 1, 1);
+    driver.rotation.set(0, 0, 0);
+    driver.visible = true;
+  } catch (e) { /* ignore */ }
 }
 
 // ---------- Driving out of the lot ----------
@@ -6030,6 +6291,7 @@ function beginLotExitDrive(toKey, onArrive, opts) {
   const gate = o.gate || { x: startX, z: edge };
   lotExitToKey = toKey; lotExitOnArrive = onArrive;
   lotExitCar = car;
+  lotExitParent = car.parent || scene;
   lotExitIsRental = !!o.isRental;
   lotExitBounds = b;
   lotExitGate = { x: gate.x, z: gate.z, dir: dir, edge: edge };
@@ -6049,11 +6311,27 @@ function beginLotExitDrive(toKey, onArrive, opts) {
     }
     const label = new THREE.Sprite(new THREE.SpriteMaterial({ map: signTexture('DRIVE OUT', '#1a2a44', '#ffd166', ''), transparent: true, depthWrite: false }));
     label.scale.set(4.8, 1.2, 1); label.position.set(0, 3.6, 0); g.add(label);
+    // A road apron beyond the gate, so he drives out onto road
+    // surface and through the posts, not into an invisible edge.
+    const apron = new THREE.Mesh(new THREE.PlaneGeometry(3.8, 8), stdMat({ color: 0x33373b, roughness: 1 }));
+    apron.rotation.x = -Math.PI / 2;
+    apron.position.set(0, 0.02, dir * 4);
+    apron.receiveShadow = true;
+    g.add(apron);
+    for (let i = 0; i < 3; i++) {
+      const dash = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 1.1), new THREE.MeshBasicMaterial({ color: 0xf2f2f2 }));
+      dash.rotation.x = -Math.PI / 2;
+      dash.position.set(0, 0.035, dir * (1.6 + i * 2.2));
+      g.add(dash);
+    }
     g.position.set(gate.x, 0, gate.z);
     const parent = car.parent || scene;
     parent.add(g);
     lotExitGateMesh = g;
   } catch (e) { lotExitGateMesh = null; /* gate is decoration */ }
+  // The road is already there beyond the gate, beside the place,
+  // so driving out joins it continuously instead of cutting to it.
+  prepareJoinRoad(toKey, car, gate, dir, car.parent || scene);
   // Keys are caught in the capture phase and stopped, so W while
   // seated never steps him back out of the car and H never opens the
   // home chooser. The act's own key handler also stands aside while
@@ -6065,7 +6343,7 @@ function beginLotExitDrive(toKey, onArrive, opts) {
       try { e.stopPropagation(); } catch (err) { /* ignore */ }
       try { e.preventDefault(); } catch (err) { /* ignore */ }
     }
-    if (k === 'escape') { finishLotExitDrive(); return; }
+    if (k === 'escape') { finishLotExitDrive({ skip: true }); return; }
     if (k === 'c' && !e.repeat) { toggleLotExitView(e); return; }
     if (k === 'h' && !e.repeat) { try { sfxHorn(1); } catch (err) { /* horn is decoration */ } return; }
     if (k === 'w' || k === 'a' || k === 's' || k === 'd' || k === 'arrowup' || k === 'arrowleft' || k === 'arrowdown' || k === 'arrowright') lotExitKeys[k] = true;
@@ -6090,7 +6368,7 @@ function beginLotExitDrive(toKey, onArrive, opts) {
   lotExitActive = true;
   try { showDriveControls(); } catch (e) { /* controls are best effort */ }
   try { showGetOutButton(); } catch (e) { /* button is best effort */ }
-  try { showActionBanner('Driving out to ' + destName + ' - ' + how + ', A/D to steer. Reach the green DRIVE OUT gate to join the road. H to honk, Esc or Skip to go straight to the road.'); } catch (e) { /* banner is best effort */ }
+  try { showActionBanner('Driving out to ' + destName + ' - ' + how + ', A/D to steer. Drive through the green DRIVE OUT gate and steer into your lane to join the road. H to honk, Esc or Skip to go straight to the road.'); } catch (e) { /* banner is best effort */ }
   try { toast('Drive out of the lot yourself - reach the green gate to join the road to ' + destName + '.'); } catch (e) { /* toast is best effort */ }
 }
 function updateLotExitDrive(dt, t) {
@@ -6112,13 +6390,28 @@ function updateLotExitDrive(dt, t) {
   // flips the sense, like a real car. No creep in the lot: the car
   // only moves when he drives it, so it never rolls into the gate
   // on its own.
+  const prevX = lotExitX, prevZ = lotExitZ, prevYaw = lotExitYaw;
+  let newYaw = lotExitYaw;
   if (lotExitSpeed !== 0) {
-    lotExitYaw -= steer * LOT_EXIT_STEER * dt * (lotExitSpeed > 0 ? 1 : -1) * Math.min(1, Math.abs(lotExitSpeed) / 3);
+    newYaw -= steer * LOT_EXIT_STEER * dt * (lotExitSpeed > 0 ? 1 : -1) * Math.min(1, Math.abs(lotExitSpeed) / 3);
   }
-  const fx = Math.sin(lotExitYaw), fz = Math.cos(lotExitYaw);
+  const fx = Math.sin(newYaw), fz = Math.cos(newYaw);
   const b = lotExitBounds;
-  lotExitX = Math.max(b.x[0], Math.min(b.x[1], lotExitX + fx * lotExitSpeed * dt));
-  lotExitZ = Math.max(b.z[0], Math.min(b.z[1], lotExitZ + fz * lotExitSpeed * dt));
+  const gate0 = lotExitGate;
+  let newX = Math.max(b.x[0], Math.min(b.x[1], lotExitX + fx * lotExitSpeed * dt));
+  // The lot edge is a boundary, not a trigger: only the gate
+  // corridor opens past it. Reversing or turning anywhere else
+  // along the edge stays in the lot, continuous, no jump to the
+  // road. Through the corridor he drives out onto the apron.
+  const inCorridor = gate0 && Math.abs(newX - gate0.x) <= 1.35;
+  let zLo = b.z[0], zHi = b.z[1];
+  if (gate0 && gate0.dir === 1) zHi = inCorridor ? gate0.edge + 3.2 : gate0.edge;
+  if (gate0 && gate0.dir === -1) zLo = inCorridor ? gate0.edge - 3.2 : gate0.edge;
+  let newZ = Math.max(zLo, Math.min(zHi, lotExitZ + fz * lotExitSpeed * dt));
+  const resolved = resolveLotMove(prevX, prevZ, prevYaw, newX, newZ, newYaw,
+    collectLotBoxes(lotExitParent, lotExitCar, gate0));
+  lotExitX = resolved.x; lotExitZ = resolved.z; lotExitYaw = resolved.yaw;
+  if (resolved.hit && lotExitX === prevX && lotExitZ === prevZ) lotExitSpeed = 0;
   try {
     lotExitCar.position.set(lotExitX, 0, lotExitZ);
     lotExitCar.rotation.y = lotExitYaw;
@@ -6127,9 +6420,13 @@ function updateLotExitDrive(dt, t) {
   try { positionDriveCamera(camera, lotExitCar, lotExitView, state.yaw, state.pitch); } catch (e) { /* camera is best effort */ }
   updateDoorSwing(dt);
   if (mission2.visible) { try { updateGuardPatrol(t, dt); } catch (e) { /* guards are best effort */ } }
-  // Reached the gate: the lot is behind him, the road takes over.
+  // Driven fully through the gate, in the corridor, moving outward:
+  // the lot is behind him and the road takes over. Nothing else
+  // fires this, so reversing or turning near the exit can never
+  // jump him onto the highway.
   const g = lotExitGate;
-  if (g && ((g.dir === 1 && lotExitZ >= g.edge - 0.5) || (g.dir === -1 && lotExitZ <= g.edge + 0.5))) {
+  if (g && Math.abs(lotExitX - g.x) <= 1.35 && (lotExitZ - prevZ) * g.dir > 0
+    && ((g.dir === 1 && lotExitZ >= g.edge + 2.3) || (g.dir === -1 && lotExitZ <= g.edge - 2.3))) {
     finishLotExitDrive();
   }
 }
@@ -6140,32 +6437,56 @@ function toggleLotExitView(ev) {
   if (b) b.textContent = 'View: ' + cameraViewLabel() + ' person (C)';
   hideDriveHood();
 }
-function endLotExitPhase() {
+function endLotExitPhase(keepGateMesh) {
   lotExitActive = false;
   lotExitKeys = {};
   if (lotExitKeyHandler) { removeEventListener('keydown', lotExitKeyHandler, true); lotExitKeyHandler = null; }
   if (lotExitKeyUpHandler) { removeEventListener('keyup', lotExitKeyUpHandler, true); lotExitKeyUpHandler = null; }
-  if (lotExitGateMesh) {
+  if (lotExitGateMesh && !keepGateMesh) {
     try { (lotExitGateMesh.parent || scene).remove(lotExitGateMesh); } catch (e) { /* gate is decoration */ }
-    lotExitGateMesh = null;
   }
+  if (!keepGateMesh) lotExitGateMesh = null;
   lotExitGate = null; lotExitBounds = null;
   lotExitToKey = null; lotExitOnArrive = null;
-  lotExitCar = null; lotExitIsRental = false;
+  lotExitCar = null; lotExitParent = null; lotExitIsRental = false;
   lotExitSpeed = 0;
 }
-function finishLotExitDrive() {
+function finishLotExitDrive(opts) {
   if (!lotExitActive) return;
+  const o = opts || {};
   const toKey = lotExitToKey, onArrive = lotExitOnArrive;
   const wasRental = lotExitIsRental;
   const car = lotExitCar;
-  endLotExitPhase();
+  const speed = lotExitSpeed;
+  const heldKeys = { ...lotExitKeys };
+  const view = lotExitView;
+  const continuous = !o.skip && lotExitRoadPrepared && !!car;
+  endLotExitPhase(continuous);
   try { hideDriveHood(); } catch (e) { /* hood is best effort */ }
+  if (continuous) {
+    // Driven through the gate: the same car, driver, camera, speed
+    // and held keys carry onto the road that was already placed
+    // beyond the gate. The lot stays visible behind him until he
+    // is well onto the road. No cut, no jump, no new car.
+    travelJoinGateMesh = lotExitGateMesh;
+    lotExitGateMesh = null;
+    lotExitRoadPrepared = false;
+    parkedSeatActive = false; parkedSeat = null;
+    hideGetOutButton();
+    if (arrivalCar === car) arrivalCar = null;
+    if (rentalExtraCar === car) rentalExtraCar = null;
+    for (const m of [1, 2, 3]) if (parkedCars[m] === car) parkedCars[m] = null;
+    startTravelDrive(toKey, onArrive, { continuous: true, car, speed, keys: heldKeys, view });
+    // The rental wrapper (pad, sign and hit box) stays at the
+    // station; the car itself has driven away in the road scene.
+    if (wasRental) { try { disposeStationRental(); } catch (e) { /* rental is best effort */ } }
+    return;
+  }
+  // Escape or Skip is his explicit choice to go straight to the
+  // road, as before. The prepared road beside the lot goes away
+  // and the road drive starts in the usual place.
+  cancelPreparedJoinRoad();
   try { hideActionBanner(); } catch (e) { /* banner is best effort */ }
-  // The station rental only leaves the platform now: he has driven
-  // it out himself, and the road drive takes the same car from the
-  // gate. The driver's seat comes out first - the road drive seats
-  // him again in the same car.
   if (wasRental && car) {
     try { if (parkedSeatActive) getOutOfParkedCar(); } catch (e) { /* seat is best effort */ }
     try { disposeStationRental(); } catch (e) { /* rental is best effort */ }
@@ -6175,6 +6496,7 @@ function finishLotExitDrive() {
 function cancelLotExitDrive() {
   if (!lotExitActive) return;
   endLotExitPhase();
+  cancelPreparedJoinRoad();
   // He stepped out and the drive is off: the rental flag must not
   // stay set, or the next drive he takes would be mislabelled a
   // rental drive (rental car, rental banner, rental drive-in).
@@ -6186,7 +6508,6 @@ function cancelLotExitDrive() {
   // again, and the destination he picked stays his until he picks
   // another. The car stays where he left it.
 }
-
 // ---------- Driving into the lot ----------
 // The drive-out in reverse: a road drive never parks the car itself.
 // When the miles run out, the car waits at the destination entrance
@@ -6244,8 +6565,23 @@ function beginLotEntryDrive(toKey, onArrive, opts) {
     const area = mission === 3 ? { x: [2, 14], z: [6.75, 16.75] } : VIEWS[mission];
     bounds = { x: [Math.max(area.x[0], p.carX - 3.5), Math.min(area.x[1], p.carX + 3.5)],
                z: [Math.max(area.z[0], p.carZ - 3.5), Math.min(area.z[1], p.carZ + 6.5)] };
-    start = { x: p.carX, z: Math.min(p.carZ + 6, bounds.z[1] - 1) };
+    start = { x: p.carX, z: Math.min(p.carZ + 6, bounds.z[1] - 1.8) };
     parent = mission === 1 ? mission1 : mission === 2 ? mission2 : mission3;
+    // The marked bay is his: the car already parked in it from an
+    // earlier visit goes before he drives in, so the PARK HERE spot
+    // is always clear and he never drives into a parked car there.
+    // The rental's second-bay car stays, as a real obstacle beside
+    // the bay, not in it.
+    try { disposeCarGroup(parkedCars[mission]); } catch (e) { /* ignore */ }
+    parkedCars[mission] = null;
+    try {
+      const spotRect = parkedSedanRect(spot.x, spot.z);
+      const spotBox = { x0: spotRect[0], z0: spotRect[1], x1: spotRect[2], z1: spotRect[3] };
+      for (const c of [...parent.children]) {
+        if (!c || c === rentalExtraCar || !c.userData || !c.userData.headPos) continue;
+        if (rectsOverlap(carBoxAt(c.position.x, c.position.z, c.rotation.y), spotBox)) disposeCarGroup(c);
+      }
+    } catch (e) { /* bay clearing is best effort */ }
     // The mission scene is the scene now: the yard, not the road.
     mission1.visible = mission === 1; mission2.visible = mission === 2; mission3.visible = mission === 3;
     if (travelGroup) travelGroup.visible = false;
@@ -6265,6 +6601,14 @@ function beginLotEntryDrive(toKey, onArrive, opts) {
     // holds only the car he drives in.
     try { disposeCarGroup(arrivalCar); } catch (e) { /* ignore */ }
     arrivalCar = null;
+    try {
+      const spotRect = parkedSedanRect(spot.x, spot.z);
+      const spotBox = { x0: spotRect[0], z0: spotRect[1], x1: spotRect[2], z1: spotRect[3] };
+      for (const c of [...arrivalGroup.children]) {
+        if (!c || !c.userData || !c.userData.headPos) continue;
+        if (rectsOverlap(carBoxAt(c.position.x, c.position.z, c.rotation.y), spotBox)) disposeCarGroup(c);
+      }
+    } catch (e) { /* bay clearing is best effort */ }
     arrivalGroup.visible = true;
     parent = arrivalGroup;
   }
@@ -6284,6 +6628,7 @@ function beginLotEntryDrive(toKey, onArrive, opts) {
   parent.add(car);
   lotEntryToKey = toKey; lotEntryOnArrive = onArrive; lotEntryMode = mode; lotEntryMission = mission; lotEntryIsRental = isRental;
   lotEntryCar = car;
+  lotEntryParent = parent;
   lotEntrySpot = spot; lotEntryBounds = bounds;
   lotEntryX = start.x; lotEntryZ = start.z;
   lotEntryYaw = Math.PI;
@@ -6355,13 +6700,21 @@ function updateLotEntryDrive(dt, t) {
   // flips the sense, like a real car. No creep in the lot: the car
   // only moves when he drives it, so it never rolls into the spot
   // on its own.
+  const prevX = lotEntryX, prevZ = lotEntryZ, prevYaw = lotEntryYaw;
+  let newYaw = lotEntryYaw;
   if (lotEntrySpeed !== 0) {
-    lotEntryYaw -= steer * LOT_ENTRY_STEER * dt * (lotEntrySpeed > 0 ? 1 : -1) * Math.min(1, Math.abs(lotEntrySpeed) / 3);
+    newYaw -= steer * LOT_ENTRY_STEER * dt * (lotEntrySpeed > 0 ? 1 : -1) * Math.min(1, Math.abs(lotEntrySpeed) / 3);
   }
-  const fx = Math.sin(lotEntryYaw), fz = Math.cos(lotEntryYaw);
+  const fx = Math.sin(newYaw), fz = Math.cos(newYaw);
   const b = lotEntryBounds;
-  lotEntryX = Math.max(b.x[0], Math.min(b.x[1], lotEntryX + fx * lotEntrySpeed * dt));
-  lotEntryZ = Math.max(b.z[0], Math.min(b.z[1], lotEntryZ + fz * lotEntrySpeed * dt));
+  const newX = Math.max(b.x[0], Math.min(b.x[1], lotEntryX + fx * lotEntrySpeed * dt));
+  const newZ = Math.max(b.z[0], Math.min(b.z[1], lotEntryZ + fz * lotEntrySpeed * dt));
+  // Parked cars, people and the building are solid while parking:
+  // he stops at them and slides along, never enters them.
+  const resolved = resolveLotMove(prevX, prevZ, prevYaw, newX, newZ, newYaw,
+    collectLotBoxes(lotEntryParent, lotEntryCar, null));
+  lotEntryX = resolved.x; lotEntryZ = resolved.z; lotEntryYaw = resolved.yaw;
+  if (resolved.hit && lotEntryX === prevX && lotEntryZ === prevZ) lotEntrySpeed = 0;
   try {
     lotEntryCar.position.set(lotEntryX, 0, lotEntryZ);
     lotEntryCar.rotation.y = lotEntryYaw;
@@ -6396,7 +6749,7 @@ function endLotEntryPhase() {
     try { (lotEntrySpotMesh.parent || scene).remove(lotEntrySpotMesh); } catch (e) { /* marker is decoration */ }
     lotEntrySpotMesh = null;
   }
-  lotEntrySpot = null; lotEntryBounds = null;
+  lotEntrySpot = null; lotEntryBounds = null; lotEntryParent = null;
   lotEntryToKey = null; lotEntryOnArrive = null; lotEntryMode = null; lotEntryMission = 0; lotEntryIsRental = false;
   lotEntryCar = null; lotEntrySpeed = 0;
 }
@@ -6464,7 +6817,9 @@ function departureLotCar() {
   if (m === 1 && rentalExtraCar) return rentalExtraCar;
   return parkedCars[m] || null;
 }
-function startTravelDrive(toKey, onArrive) {
+function startTravelDrive(toKey, onArrive, opts) {
+  const o = opts || {};
+  const continuous = !!(o.continuous && o.car);
   if (travelActive) return;
   // A drive can never legitimately start mid-trek (the map stays
   // closed during the walk), but clear the trek state defensively
@@ -6481,16 +6836,25 @@ function startTravelDrive(toKey, onArrive) {
   // and the arrival lot before the drive takes over. The drive car
   // build below reparents the avatar out of the parked car.
   if (parkedSeatActive) { parkedSeatActive = false; parkedSeat = null; hideGetOutButton(); }
-  if (arrivalGroup) arrivalGroup.visible = false;
-  if (astoriaGroup) astoriaGroup.visible = false;
-  astoriaActive = false;
-  try { setAstoriaCarBox(false); } catch (e) { /* car box is best effort */ }
-  atParkedLot = false;
   hideGetInButton();
   buildTravelScene();
   // Dress the road for the destination's part of New York.
   applyDriveArea(toKey);
-  mission1.visible = false; mission2.visible = false; mission3.visible = false;
+  if (continuous) {
+    // He drove through the gate onto the road placed beside the
+    // place: the lot stays visible behind him until he is well
+    // onto the road (finishJoinRoad hides it out of sight).
+    travelJoinGroups = [mission1, mission2, mission3, arrivalGroup, astoriaGroup].filter(g => g && g.visible);
+  } else {
+    if (arrivalGroup) arrivalGroup.visible = false;
+    if (astoriaGroup) astoriaGroup.visible = false;
+    astoriaActive = false;
+    try { setAstoriaCarBox(false); } catch (e) { /* car box is best effort */ }
+    atParkedLot = false;
+    mission1.visible = false; mission2.visible = false; mission3.visible = false;
+    travelGroup.position.set(0, 0, 0);
+    travelGroup.rotation.set(0, 0, 0);
+  }
   travelGroup.visible = true;
   // Warm up the destination's shader programs now, while the drive
   // transition covers it: the first real render of a mission scene
@@ -6501,7 +6865,7 @@ function startTravelDrive(toKey, onArrive) {
   // group shown, matches the light state the arrival frame renders.
   try {
     const destGroup = to && to.mission === 1 ? mission1 : to && to.mission === 2 ? mission2 : to && to.mission === 3 ? mission3 : null;
-    if (destGroup && typeof renderer.compile === 'function') {
+    if (!continuous && destGroup && typeof renderer.compile === 'function') {
       travelGroup.visible = false;
       destGroup.visible = true;
       // compile() only initialises programs for objects inside the
@@ -6574,7 +6938,7 @@ function startTravelDrive(toKey, onArrive) {
   // old drive car is disposed first, so a car bought since the last
   // drive shows up and no stale car stays in the scene.
   try {
-    if (driveCar) {
+    if (driveCar && driveCar !== o.car) {
       try { travelGroup.remove(driveCar); } catch (e) { /* ignore */ }
       try {
         driveCar.traverse(m => {
@@ -6587,51 +6951,72 @@ function startTravelDrive(toKey, onArrive) {
       } catch (e) { /* ignore */ }
       driveCar = null;
     }
-    // The rental drive uses the plain rental sedan, not his own car.
-    driveCar = travelRental ? buildRentalCar() : buildPlayerCar();
-    driveCar.rotation.y = Math.PI;
-    driveCar.position.set(DRIVE_LANE_X, 0, 4);
-    driveCarX = DRIVE_LANE_X;
-    travelGroup.add(driveCar);
-    const driver = getAvatar();
-    try { if (driver.parent) driver.parent.remove(driver); } catch (e) { /* ignore */ }
-    setAvatarPose('sit');
-    driver.visible = true;
-    // Driver's seat, left side, sitting in the cabin. The driver is
-    // scaled to 0.62, not 0.72: at 0.72 his head sat at about 1.28 m,
-    // right at the cabin roof, so from the chase camera he read as
-    // sitting ON TOP of the car. The seat base is y 0.35, not 0.02:
-    // at 0.02 the rigged driver's head sat at 0.66 m, buried below
-    // the cabin floor (0.83) inside the solid lower body, and his
-    // feet dangled at y 0.04, below the body bottom (0.30), poking
-    // out from under the car. The 0.44 seat was measured on the old
-    // Quaternius rig (head 1.08 m); on the Ara rig it left the head
-    // at 1.38 m with the crown at 1.48 m, through the roof at 1.39 m.
-    // At 0.35, with the forward-lean sit pose, his head is at 1.22 m
-    // and the crown at 1.32 m, under the roof, seen only through the
-    // glass, and his feet sit at 0.59/0.88 m, inside the body. The
-    // in-car camera sits at the eye point (eyePos). He faces the
-    // car's forward (+z local).
-    driver.position.set(-0.38, 0.35, 0.35);
-    driver.rotation.set(0, 0, 0);
-    driver.scale.set(0.62, 0.62, 0.62);
-    driveCar.add(driver);
-  } catch (e) { driveCar = null; }
-  camera.position.set(DRIVE_LANE_X, 1.7, 4);
-  state.yaw = 0; state.pitch = 0;
+    if (continuous) {
+      // The same car he drove out of the lot, attached to the road
+      // scene without moving it in the world. The driver stays
+      // seated in it exactly as he was at the gate.
+      driveCar = o.car;
+      travelGroup.attach(driveCar);
+      driveCar.position.y = 0;
+      driveCarX = driveCar.position.x;
+      const driver = getAvatar();
+      if (driver.parent !== driveCar) {
+        try { if (driver.parent) driver.parent.remove(driver); } catch (e) { /* ignore */ }
+        setAvatarPose('sit');
+        driver.visible = true;
+        driver.position.set(-0.38, 0.35, 0.35);
+        driver.rotation.set(0, 0, 0);
+        driver.scale.set(0.62, 0.62, 0.62);
+        driveCar.add(driver);
+      }
+    } else {
+      // The rental drive uses the plain rental sedan, not his own car.
+      driveCar = travelRental ? buildRentalCar() : buildPlayerCar();
+      driveCar.rotation.y = Math.PI;
+      driveCar.position.set(DRIVE_LANE_X, 0, 4);
+      driveCarX = DRIVE_LANE_X;
+      travelGroup.add(driveCar);
+      const driver = getAvatar();
+      try { if (driver.parent) driver.parent.remove(driver); } catch (e) { /* ignore */ }
+      setAvatarPose('sit');
+      driver.visible = true;
+      // Driver's seat, left side, sitting in the cabin at seat base
+      // y 0.35 and scale 0.62: head at 1.22 m, crown under the roof,
+      // feet inside the body, seen through the glass. He faces the
+      // car's forward (+z local).
+      driver.position.set(-0.38, 0.35, 0.35);
+      driver.rotation.set(0, 0, 0);
+      driver.scale.set(0.62, 0.62, 0.62);
+      driveCar.add(driver);
+    }
+  } catch (e) { if (!continuous) driveCar = null; }
+  if (!continuous) {
+    camera.position.set(DRIVE_LANE_X, 1.7, 4);
+    state.yaw = 0; state.pitch = 0;
+  }
   hideDriveHood();
   updateDriveBanner();
   // Drive controls: no more "any key skips" - the drive is driven now.
   // W is gas, S is brake then reverse, A/D steer left/right, C switches
   // the camera view, Escape (or the Skip button) arrives at once. The
   // on-screen GAS and BRAKE pedals do the same on touch.
-  driveSpeed = DRIVE_CREEP_SPEED; try { setThirdPerson(true); } catch (e) { /* camera state is best effort */ } driveView = getDriveCameraView();
+  driveSpeed = continuous && isFinite(o.speed) ? o.speed : DRIVE_CREEP_SPEED;
+  try { setThirdPerson(true); } catch (e) { /* camera state is best effort */ }
+  driveView = continuous && o.view ? o.view : getDriveCameraView();
   driveKeys.w = driveKeys.a = driveKeys.s = driveKeys.d = false;
   driveKeys.arrowup = driveKeys.arrowleft = driveKeys.arrowdown = driveKeys.arrowright = false;
-  // Pedals too: a pedal press whose release was lost (pointer capture
-  // dropped, focus change) would brake the car to a standstill (or
-  // reverse it) for the whole drive while the miles never counted down.
-  drivePedalGas = false; drivePedalBrake = false;
+  if (continuous && o.keys) {
+    for (const k of ['w', 'a', 's', 'd', 'arrowup', 'arrowleft', 'arrowdown', 'arrowright']) driveKeys[k] = !!o.keys[k];
+  } else {
+    // Pedals too: a pedal press whose release was lost (pointer
+    // capture dropped, focus change) would brake the car to a
+    // standstill (or reverse it) for the whole drive while the
+    // miles never counted down.
+    drivePedalGas = false; drivePedalBrake = false;
+  }
+  if (continuous && driveCar) {
+    try { positionDriveCamera(camera, driveCar, driveView, state.yaw, state.pitch); } catch (e) { /* camera is best effort */ }
+  }
   driveKeyHandler = (e) => {
     if (!travelActive) return;
     const k = (e.key || '').toLowerCase();
@@ -6667,6 +7052,8 @@ function endTravelDrive(fromSkip) {
   travelActive = false; window.__lsTravelActive = false;
   hideChatter(travelChatterBubbles); travelChatter.picks = []; travelChatter.timer = 0;
   if (travelGroup) travelGroup.visible = false;
+  finishJoinRoad();
+  if (travelGroup) { travelGroup.position.set(0, 0, 0); travelGroup.rotation.set(0, 0, 0); }
   hideDriveHood();
   hideActionBanner();
   hideDriveControls();
@@ -6762,66 +7149,62 @@ function updateTravelDrive(dt, t) {
   else if (driveSpeed > DRIVE_CREEP_SPEED) driveSpeed = Math.max(DRIVE_CREEP_SPEED, driveSpeed - 4 * dt);
   else if (driveSpeed < DRIVE_CREEP_SPEED) driveSpeed = Math.min(DRIVE_CREEP_SPEED, driveSpeed + 4 * dt);
   // Steering: slide the car across the road, clamped to the driving
-  // area so it stays on the asphalt. The car keeps its lane (x +2.2)
-  // when nobody steers.
-  driveCarX = Math.max(-DRIVE_STEER_MAX, Math.min(DRIVE_STEER_MAX, driveCarX + steer * DRIVE_STEER_SPEED * dt));
+  // area so it stays on the asphalt. The car keeps its lane when
+  // nobody steers.
+  // Joining from a lot, the car starts beside the road (outside
+  // the steer clamp) and eases into its lane; it never snaps
+  // sideways into the clamp in one frame.
+  let wantCarX = driveCarX + steer * DRIVE_STEER_SPEED * dt;
+  if (wantCarX > DRIVE_STEER_MAX) wantCarX = Math.max(DRIVE_STEER_MAX, driveCarX - 1.4 * dt);
+  if (wantCarX < -DRIVE_STEER_MAX) wantCarX = Math.min(-DRIVE_STEER_MAX, driveCarX + 1.4 * dt);
   const zoomDist = getZoom();
   if (driveCar) {
-    // Parked cars are solid to the driven car too: if the next step
-    // forward would push the car's nose across a parked car's near
-    // face while the footprints overlap in x, stop at that face with
-    // a soft thud instead of driving through it. Only boxes ahead of
-    // the nose and within 30 m are tested, so the check stays cheap.
-    // Reverse and steering away still work, so he can back out or
-    // steer around; Skip and Escape always arrive, so a pinned car
-    // can never soft-lock the trip. A box alongside or behind the
-    // nose is not a forward hit and never moves the car.
-    // Forward distance actually driven this frame: only forward motion
-    // counts toward the miles, so reversing, standing still or being
-    // pinned against a parked car adds nothing, and the drive never
-    // ends on a clock.
+    // The car never passes through a person or another car, in any
+    // direction: forward, reverse or steering sideways. The whole
+    // footprint is tested against parked cars, traffic cars and
+    // every pedestrian (sidewalk walkers and road crossers alike),
+    // in small substeps so a fast frame cannot tunnel through a
+    // body. The old nose-only forward test let a crosser who had
+    // stepped alongside the car be driven through. When the way is
+    // blocked the car stops before the body and goes again once it
+    // clears; steering around and reversing away still work, and
+    // Skip and Escape always arrive, so it can never soft-lock.
+    // Only forward distance actually driven counts toward the miles.
     let fwdMetres = 0;
-    if (driveSpeed > 0) {
-      const noseZ = driveCar.position.z - 2.2;
-      const nextNoseZ = noseZ - driveSpeed * dt;
-      let hitBox = null;
-      // Traffic cars and crossing pedestrians are solid too: the same
-      // nose test, against the parked boxes plus a live box per traffic
-      // car and per road crosser, so the player cannot drive through a
-      // car or a person. The live boxes are rebuilt each frame from
-      // the current positions, so they follow the traffic.
-      const driveHitBoxes = travelParkedBoxes.slice();
-      for (const c of travelCars) driveHitBoxes.push({ x0: c.group.position.x - 0.925, z0: c.group.position.z - 2.1, x1: c.group.position.x + 0.925, z1: c.group.position.z + 2.1 });
-      for (const p of travelCrossers) driveHitBoxes.push({ x0: p.x - 0.3, z0: p.z - 0.3, x1: p.x + 0.3, z1: p.z + 0.3 });
-      for (const b of driveHitBoxes) {
-        if (b.z1 >= noseZ || b.z1 < noseZ - 30) continue;
-        if (nextNoseZ >= b.z1) continue;
-        if (driveCarX + 0.925 <= b.x0 || driveCarX - 0.925 >= b.x1) continue;
-        hitBox = b; break;
-      }
-      if (hitBox) {
-        driveCar.position.z = hitBox.z1 + 2.2;
-        driveSpeed = 0;
-        if (t - travelThudAt > 0.8) {
-          travelThudAt = t;
-          try { sfxThud(); } catch (e) { /* thud is decoration */ }
-        }
-      } else {
-        let nz = driveCar.position.z - driveSpeed * dt;
-        // The road loops: past the far end the car comes back to the
-        // start, so a cruise never runs out of road.
-        if (nz < -DRIVE_ROAD_LEN + 10) nz += DRIVE_ROAD_LEN;
-        driveCar.position.z = nz;
-        fwdMetres = driveSpeed * dt;
-      }
-    } else {
-      driveCar.position.z = Math.min(10, Math.max(-DRIVE_ROAD_LEN + 10, driveCar.position.z - driveSpeed * dt));
+    const driveHitBoxes = travelParkedBoxes.slice();
+    for (const c of travelCars) driveHitBoxes.push({ x0: c.group.position.x - 1.025, z0: c.group.position.z - 2.2, x1: c.group.position.x + 1.025, z1: c.group.position.z + 2.2 });
+    for (const pp of travelPedestrians) driveHitBoxes.push({ x0: pp.x - 0.42, z0: pp.z - 0.42, x1: pp.x + 0.42, z1: pp.z + 0.42 });
+    const totalDz = -driveSpeed * dt;
+    const steps = Math.max(1, Math.ceil(Math.max(Math.abs(totalDz), Math.abs(wantCarX - driveCarX)) / 0.12));
+    let blocked = false;
+    for (let i = 0; i < steps; i++) {
+      const curX = driveCar.position.x, curZ = driveCar.position.z;
+      const stepX = curX + (wantCarX - driveCarX) / steps;
+      let stepZ = curZ + totalDz / steps;
+      stepZ = Math.min(10, Math.max(-DRIVE_ROAD_LEN + 10, stepZ));
+      const r = resolveLotMove(curX, curZ, Math.PI, stepX, stepZ, Math.PI, driveHitBoxes);
+      driveCar.position.x = r.x;
+      driveCar.position.z = r.z;
+      if (driveSpeed > 0) fwdMetres += Math.max(0, curZ - r.z);
+      if (r.hit && r.x === curX && r.z === curZ) { blocked = true; break; }
+      if (r.hit && Math.abs(r.z - curZ) < Math.abs(totalDz) / steps - 0.001 && driveSpeed !== 0) { blocked = true; break; }
     }
+    driveCarX = driveCar.position.x;
+    if (blocked) {
+      if (Math.abs(driveSpeed) > 1 && t - travelThudAt > 0.8) {
+        travelThudAt = t;
+        try { sfxThud(); } catch (e) { /* thud is decoration */ }
+      }
+      driveSpeed = 0;
+    }
+    // The road loops: past the far end the car comes back to the
+    // start, so a cruise never runs out of road.
+    if (driveCar.position.z < -DRIVE_ROAD_LEN + 10.01 && driveSpeed > 0) driveCar.position.z += DRIVE_ROAD_LEN;
     if (fwdMetres > 0) travelDrivenMiles += fwdMetres * travelMilesPerMetre;
-    driveCar.position.x = driveCarX;
     // Nose tips toward the steering direction, so the steer reads.
     driveCar.rotation.y = Math.PI - steer * 0.12;
     positionDriveCamera(camera, driveCar, driveView, state.yaw, state.pitch);
+    if (driveCar.position.z < -42) finishJoinRoad();
   } else {
     camera.position.z -= driveSpeed * dt;
     if (camera.position.z < -DRIVE_ROAD_LEN + 10) camera.position.z += DRIVE_ROAD_LEN;
@@ -6909,8 +7292,25 @@ function updateTravelDrive(dt, t) {
   // crosser steps into its lane. A crosser already in the path keeps
   // walking (the car's brake holds for it), so the two never wait on
   // each other.
+  // People on the road get out of the player's way in good time: a
+  // crosser in or near his corridor steps aside briskly, away from
+  // the car, long before it arrives. If someone is still in front,
+  // the footprint check above stops the car before their body.
+  if (driveCar) {
+    for (const p of travelCrossers) {
+      const aheadZ = driveCar.position.z - p.z;
+      if (Math.abs(p.x - driveCarX) < 1.7 && aheadZ > -4 && aheadZ < 16) {
+        const away = p.x >= driveCarX ? 1 : -1;
+        p.x = Math.max(-6.4, Math.min(6.4, p.x + away * 1.9 * dt));
+        if (p.group) p.group.position.x = p.x;
+      }
+    }
+  }
   const heldCrossers = [];
   for (const p of travelCrossers) {
+    // Never hold a crosser standing in the player's path: they keep
+    // walking clear while his car waits.
+    if (driveCar && Math.abs(p.x - driveCarX) < 1.7 && (driveCar.position.z - p.z) > -4 && (driveCar.position.z - p.z) < 16) continue;
     const dir = Math.sin(p.heading) >= 0 ? 1 : -1;
     for (const c of travelCars) {
       if (Math.abs(c.group.position.z - p.z) > 8) continue;
@@ -6918,7 +7318,23 @@ function updateTravelDrive(dt, t) {
       if (Math.abs(dx) >= 1.2 && dx * dir > 0 && dx * dir < 3.5) { heldCrossers.push([p, p.speed]); p.speed = 0; break; }
     }
   }
+  const pedPrev = travelPedestrians.map(p => [p.x, p.z]);
   for (const p of travelPedestrians) updatePedestrian(p, dt);
+  if (driveCar) {
+    // Nobody walks into the car's body: a step that would land
+    // inside its footprint is taken back, so the car and the person
+    // never overlap from either side.
+    const carRect = { x0: driveCarX - 0.95, z0: driveCar.position.z - 2.15, x1: driveCarX + 0.95, z1: driveCar.position.z + 2.15 };
+    travelPedestrians.forEach((p, i) => {
+      if (p.x > carRect.x0 - 0.3 && p.x < carRect.x1 + 0.3 && p.z > carRect.z0 - 0.3 && p.z < carRect.z1 + 0.3) {
+        const wasInside = pedPrev[i][0] > carRect.x0 - 0.3 && pedPrev[i][0] < carRect.x1 + 0.3 && pedPrev[i][1] > carRect.z0 - 0.3 && pedPrev[i][1] < carRect.z1 + 0.3;
+        if (!wasInside) {
+          p.x = pedPrev[i][0]; p.z = pedPrev[i][1];
+          if (p.group) p.group.position.set(p.x, p.group.position.y, p.z);
+        }
+      }
+    });
+  }
   for (const [p, s] of heldCrossers) p.speed = s;
   separateCrowd(travelPedestrians);
   updateChatter(travelChatter, travelPedestrians, travelChatterBubbles, dt, driveCarX, driveCar ? driveCar.position.z : camera.position.z);
@@ -7142,6 +7558,11 @@ function buildTrekStreet() {
 // the south end on foot. No car, no skip - he walks to the gold marker.
 function startTrek(toKey, onArrive) {
   const to = TRAVEL_PLACES[toKey];
+  // He may pick the trek while seated in a parked car, mid-climb,
+  // or with a briefing, dialogue or held key still live. None of
+  // that may follow him onto the street: clear it all first, or
+  // the seat/drive branch owns the frame and WASD never moves him.
+  clearStaleOnFootBlockers();
   buildTrekStreet();
   mission1.visible = false; mission2.visible = false; mission3.visible = false;
   if (travelGroup) travelGroup.visible = false;
@@ -7155,8 +7576,9 @@ function startTrek(toKey, onArrive) {
   try { setPlayerPos(0, 30); } catch (e) { /* ignore */ }
   state.yaw = 0; state.pitch = 0;
   camBounds = { x: [-8.2, 8.2], z: [-48, 32] };
-  showActionBanner('TREK ON FOOT - walk to the ' + (to ? to.name : 'destination') + '. No car - walk with the crowd. Reach the gold BRIDGE marker at the end of the street.');
+  showActionBanner('TREK ON FOOT - walk to the ' + (to ? to.name : 'destination') + '. No car - walk with the crowd. Reach the gold BRIDGE marker at the end of the street. Hold W or ArrowUp to walk, Shift to run.');
   showTrekGuide();
+  updateTrekGuide(0, Math.hypot(trekDestX - 0, trekDestZ - 30));
   toast('Trek on foot - walk the busy street to the gold marker. No car for this leg.');
 }
 function endTrek() {
@@ -7187,7 +7609,7 @@ function updateTrek(dt, t) {
   // check can read 4 m at the marker and never fire (the same class
   // as the round-8 valve proximity bug; playerDist2D falls back to
   // the camera only when no ground position is stored).
-  if (playerDist2D(trekDestX, trekDestZ) < 3) {
+  if (playerDist2D(trekDestX, trekDestZ) < 1.2) {
     toast('You reach the bridge approach. The Verrazzano is ahead.');
     endTrek();
     return;
@@ -8648,6 +9070,34 @@ function animate() {
     }
   }
 }
+
+// Every place sound stays at its place: the ambient follows the
+// scene on screen, never the player around the map. The dam roar
+// plays only at the reservoir and falls off with distance from the
+// dam, silent once he has left; the substation hum only in the
+// yard; the bridge wind only on the bridge; the road, the lots,
+// Astoria and the trek street get city sound. Runs at the top of
+// the frame, before the drive and seat branches return early.
+function updatePlaceAmbient() {
+  try {
+    let placeAmbient = null;
+    if (travelActive || lotEntryActive || lotExitActive || trekActive || astoriaActive) placeAmbient = 'city';
+    else if (arrivalGroup && arrivalGroup.visible) placeAmbient = 'city';
+    else if (mission1.visible) placeAmbient = 'dam';
+    else if (mission2.visible) placeAmbient = 'substation';
+    else if (mission3.visible) placeAmbient = 'bridge';
+    if (placeAmbient) setAmbient(placeAmbient);
+    if (placeAmbient === 'dam') {
+      let lvl;
+      if (inValveRoom) lvl = 0.2;
+      else {
+        const d = dist2D(camera.position.x, camera.position.z, DAM_X, DAM_Z);
+        lvl = Math.max(0, Math.min(1.0, 1.15 - d * 0.04));
+      }
+      if (Math.abs(lvl - lastDamLevel) > 0.02) { lastDamLevel = lvl; setAmbientLevel(lvl); }
+    }
+  } catch (e) { /* sound is best effort, never break the frame */ }
+}
 function animateFrame() {
   const t = Date.now() / 1000;
   const dt = animateFrame.lastT === undefined ? 0.016 : Math.min(0.1, t - animateFrame.lastT);
@@ -8664,6 +9114,7 @@ function animateFrame() {
   // the car on a drive), so the ground and people around him are lit
   // at dusk and night wherever he is outdoors.
   if (nightLight.intensity > 0) nightLight.position.set(camera.position.x, 6.5, camera.position.z);
+  updatePlaceAmbient();
   // During the drive between missions the travel sequence owns the
   // camera: the road and the city scroll past, WASD is ignored, and the
   // mission camera control below is skipped so it cannot fight the drive.
@@ -8809,7 +9260,10 @@ function animateFrame() {
   }
   // (beginPlayerFrame already ran above, before the walk-up triggers,
   // so the camera is on the player and movement starts from his feet.)
-  const sp = 0.05;
+  // Frame-rate independent walking: 3 m/s at any frame rate. The
+  // old fixed step per frame crawled or froze on a slow PC, which
+  // read as not moving at all.
+  const sp = 3 * dt;
   // Climb back down between steps: holding S, the down arrow, or the
   // CLIMB DOWN button starts the descent; the frame loop below moves
   // him plank by plank while held and rests him on release.
@@ -9027,21 +9481,6 @@ function animateFrame() {
   if (chaseActive) { tension = 0.8; hb = 105; }
   setTension(tension);
   soundTick(dt, { moving, heartbeatBpm: hb });
-  // Dam roar: loud near the dam, quieter at the platform, muffled
-  // underground in the valve room. Only while Mission 1 is active and
-  // the dam ambient is playing; Missions 2 and 3 switch ambients and
-  // the level resets to full on the switch, so this never runs there.
-  if (state.mission === 1) {
-    try {
-      let lvl;
-      if (inValveRoom) lvl = 0.2;
-      else {
-        const d = dist2D(camera.position.x, camera.position.z, DAM_X, DAM_Z);
-        lvl = Math.max(0.15, Math.min(1.0, 1.15 - d * 0.04));
-      }
-      if (Math.abs(lvl - lastDamLevel) > 0.02) { lastDamLevel = lvl; setAmbientLevel(lvl); }
-    } catch (e) { /* sound is best effort, never break the frame */ }
-  }
   updateDeckChase(dt); // Verrazzano deck chase, no-op when inactive
   // Third-person: show the player avatar and put the camera behind it.
   {
