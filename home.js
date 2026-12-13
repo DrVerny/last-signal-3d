@@ -15,7 +15,7 @@ import { makeCrowd, makePedestrian, updatePedestrian, showBriefing, separateCrow
 import { makeSeatedPerson, updateSeatedPerson, onCrowdReady, pickLook, makeRiggedPerson } from './crowd.js';
 import { moveDelta, applyPlayerPresence, beginPlayerFrame, setPlayerPos, getPlayerPos, buildCar, buildPlayerCar, hasKey, giveKey, getAvatar, setAvatarPose, detachAvatar, setThirdPerson, resolveMove, addBoxCollider, clearPinchPointers } from './player.js';
 import { readingTimeMs, speakLine } from './speak.js';
-import { sfxHorn } from './sound.js';
+import { sfxHorn, isSoundMuted } from './sound.js';
 
 let homeActive = false, homeRaf = 0, homeScene = null, homeCamera = null;
 let homeKind = null, homeOnLeave = null;
@@ -328,7 +328,10 @@ function glowTexture() {
   return tex;
 }
 // The phone ring: two short beeps, repeating. Web Audio, guarded.
+// The master mute (Sound button or N key) silences the ring too; the
+// phone still flashes so the call is never missed visually.
 function ringOnce() {
+  if (isSoundMuted()) return;
   try {
     if (!ringCtx) ringCtx = new (window.AudioContext || window.webkitAudioContext)();
     if (ringCtx.state === 'suspended') ringCtx.resume();
