@@ -13,7 +13,7 @@ import { canvas, renderer, disposeScene, showFrameErrorBanner, healMorphsIfDirty
 import { getBalance, moneyFmt, grantPayout, spendMoney, getEquippedCarDef, getFuel, refillFuel, consumeFuelMiles } from './economy.js';
 import { makeCrowd, makePedestrian, updatePedestrian, showBriefing, separateCrowd } from './action.js';
 import { makeSeatedPerson, updateSeatedPerson, onCrowdReady, pickLook, makeRiggedPerson } from './crowd.js';
-import { moveDelta, applyPlayerPresence, beginPlayerFrame, setPlayerPos, getPlayerPos, buildCar, buildPlayerCar, hasKey, giveKey, getAvatar, setAvatarPose, detachAvatar, setThirdPerson, isThirdPerson, positionDriveCamera, resolveMove, addBoxCollider, clearPinchPointers } from './player.js';
+import { moveDelta, applyPlayerPresence, beginPlayerFrame, setPlayerPos, getPlayerPos, buildCar, buildPlayerCar, hasKey, giveKey, getAvatar, setAvatarPose, detachAvatar, setThirdPerson, isThirdPerson, getCameraView, cycleCameraView, getDriveCameraView, cameraViewLabel, positionDriveCamera, resolveMove, addBoxCollider, clearPinchPointers } from './player.js';
 import { readingTimeMs, speakLine } from './speak.js';
 import { sfxHorn, isSoundMuted } from './sound.js';
 
@@ -1195,7 +1195,7 @@ function showPlDriveControls() {
   }
   plDriveControlsEl.style.display = 'block';
   const vb = document.getElementById('plDriveViewBtn');
-  if (vb) vb.textContent = 'View: 3rd person (C)';
+  if (vb) vb.textContent = 'View: ' + cameraViewLabel() + ' person (C)';
 }
 function hidePlDriveControls() {
   if (plDriveControlsEl) plDriveControlsEl.style.display = 'none';
@@ -1221,13 +1221,13 @@ function updatePlDriveBanner() {
   const carName = (plDriveCar && plDriveCar.userData && plDriveCar.userData.carName) || 'City Sedan';
   showPlDriveBanner('Driving your ' + carName + ' to Train Terminal - ' + left + ' miles to go. Hold W to drive, S to brake or reverse, A/D to steer, C to switch view, H to honk, Esc or Skip to arrive.');
 }
-// Switch the driving camera between the chase view (third-person, see
-// yourself driving) and the in-car view (from the driver's seat).
-function togglePlDriveView() {
-  plDriveView = plDriveView === 'chase' ? 'incar' : 'chase';
-  try { setThirdPerson(plDriveView === 'chase'); } catch (e) { /* camera state is best effort */ }
+// Cycle the driving camera through first, second (close) and third
+// (wide) view, the same shared cycle as on foot.
+function togglePlDriveView(ev) {
+  try { cycleCameraView(ev); } catch (e) { /* camera state is best effort */ }
+  plDriveView = getDriveCameraView();
   const b = document.getElementById('plDriveViewBtn');
-  if (b) b.textContent = plDriveView === 'chase' ? 'View: 3rd person (C)' : 'View: In-car (C)';
+  if (b) b.textContent = 'View: ' + cameraViewLabel() + ' person (C)';
 }
 // Start the drive to the Terminal: leave the Mansion, build the road
 // scene, and drive the player's own car to Grand Central. The home
@@ -1243,7 +1243,7 @@ function startPrologueDrive() {
   plDriveT = 0;
   plDriveDur = Math.min(60, Math.max(12, Math.round(PL_DRIVE_MILES / 85 * 60)));
   plDriveLastMilesShown = -1;
-  plDriveSpeed = PL_DRIVE_CREEP_SPEED; plDriveView = 'chase'; homeYaw = 0; homePitch = 0; try { setThirdPerson(true); } catch (e) { /* camera state is best effort */ }
+  plDriveSpeed = PL_DRIVE_CREEP_SPEED; homeYaw = 0; homePitch = 0; try { setThirdPerson(true); } catch (e) { /* camera state is best effort */ } plDriveView = getDriveCameraView();
   plDriveKeys = {};
   plDrivePedalGas = false; plDrivePedalBrake = false;
   // Drive keys are caught in the capture phase and stopped, so a C
@@ -1255,7 +1255,7 @@ function startPrologueDrive() {
     if (!plDriveActive) return;
     const k = (e.key || '').toLowerCase();
     if (k === 'escape') { e.stopPropagation(); e.preventDefault(); endPrologueDrive(); return; }
-    if (k === 'c' && !e.repeat) { e.stopPropagation(); e.preventDefault(); togglePlDriveView(); return; }
+    if (k === 'c' && !e.repeat) { e.stopPropagation(); e.preventDefault(); togglePlDriveView(e); return; }
     if (k === 'h' && !e.repeat) { e.stopPropagation(); e.preventDefault(); try { sfxHorn(1); } catch (err) { /* horn is decoration */ } return; }
     if (k === 'w' || k === 'a' || k === 's' || k === 'd' || k === 'arrowup' || k === 'arrowleft' || k === 'arrowdown' || k === 'arrowright') { e.stopPropagation(); e.preventDefault(); plDriveKeys[k] = true; }
   };
@@ -3181,8 +3181,9 @@ function getOutOfTerminalCar() {
 // can click.
 function updateTerminalSeatView() {
   if (!terminalFrontCar || !homeCamera) return;
-  // C toggles first/third person here too; dragging orbits third.
-  positionDriveCamera(homeCamera, terminalFrontCar, isThirdPerson() ? 'chase' : 'incar', homeYaw, homePitch);
+  // C cycles first, second and third view here too; dragging orbits
+  // in second and third.
+  positionDriveCamera(homeCamera, terminalFrontCar, getDriveCameraView(), homeYaw, homePitch);
 }
 // Swing the terminal car door after a get-out: it opens to about 66
 // degrees over half a second, holds open for a beat so he sees it,
