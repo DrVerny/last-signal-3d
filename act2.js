@@ -785,13 +785,13 @@ function showGetOutButton() {
   getOutBtnEl.style.display = 'block';
 }
 function hideGetOutButton() { if (getOutBtnEl) getOutBtnEl.style.display = 'none'; }
-// A real driver's door on a parked car: a body-coloured panel with a
-// window strip and a chrome handle, hinged at its front edge so it
-// swings outward, on the driver's side (local -x, where the driver
-// sits). The door is sized from the car's own bounding box and the
-// driver's seat (headPos), so it fits the sedan, the coupe, the X5 and
-// the real M4 model alike. Returns the hinge group, the panel and a
-// generous invisible hit box around the door for easy tapping.
+// A real driver's door on a parked car, built from the car's own
+// parts so it fits the bodywork flush: paint and glass cloned from
+// the car, edges and body-side plane from the painted door outline,
+// window frame aligned with the cabin glass and pillars, hinged at
+// its front edge on the driver's side (local -x, where the driver
+// sits). Returns the hinge group, the panel and a generous
+// invisible hit box around the door for easy tapping.
 // Shut every driver door hinge on a car and cancel any swing on it.
 // Driving always starts and stays with the door fully closed: a swing
 // left over from an earlier get-out (the travel and lot-entry frame
@@ -813,47 +813,168 @@ function buildCarDoor(car) {
     if (c && c.name === 'carDoorHinge') { try { car.remove(c); } catch (e) { /* ignore */ } }
   }
   if (doorSwing && doorSwing.group && doorSwing.group.parent === car) doorSwing = null;
-  // Local bounding box: reset the transform, measure, restore. The car
-  // is positioned and rotated by parkPlayerCar before this runs.
-  const savedPos = car.position.clone(), savedRotY = car.rotation.y;
-  car.position.set(0, 0, 0); car.rotation.y = 0; car.updateMatrixWorld(true);
-  const box = new THREE.Box3().setFromObject(car);
-  car.position.copy(savedPos); car.rotation.y = savedRotY; car.updateMatrixWorld(true);
-  const seatZ = (car.userData && car.userData.headPos) ? car.userData.headPos.z : 0.35;
-  let paint = 0x9aa5ad;
-  try { const def = getEquippedCarDef(); if (def && def.color) paint = new THREE.Color(def.color).getHex(); } catch (e) { /* default paint */ }
-  const doorX = box.min.x - 0.01;
-  const hingeZ = seatZ + 0.55;
-  const doorLen = 1.1;
-  const doorBottom = 0.32;
-  const doorTop = Math.min(1.25, box.max.y - 0.08);
-  const doorH = Math.max(0.6, doorTop - doorBottom);
-  const doorMidY = (doorTop + doorBottom) / 2;
+  // The door is part of the car, not a panel added on top of it (user
+  // 2026-12-13: "you added a door that doesn't fit with the car").
+  // The old door was sized from the whole-car bounding box, mirrors
+  // included, so it floated about 16 cm proud of the body side with
+  // its own dark glass strip and a second handle. This door is built
+  // from the car's own parts instead: the painted door outline the
+  // car already wears gives the door's edges and the flush body-side
+  // plane, the roof gives the exact paint material, and the cabin
+  // side glass gives the glass plane, height and material. The
+  // static outline, handle and chrome strip segment on the driver's
+  // side are replaced by the real door, so closed it sits flush in
+  // the bodywork and open it leaves a real opening.
+  const kids = [...(car.children || [])];
+  const params = m => (m && m.geometry && m.geometry.parameters) || {};
+  const outlines = kids.filter(c => c.name === 'carDoorOutline' && c.position.x < 0);
+  const vertEdges = outlines.filter(c => (params(c).depth || 1) < 0.05);
+  const sideGlass = kids.find(c => c.name === 'carGlass' && c.position.x < 0 && (params(c).width || 1) < 0.05);
+  const roof = kids.find(c => c.name === 'carRoof');
+  const pillars = kids.filter(c => c.name === 'carPillar' && c.position.x < 0);
+  const aPillar = pillars.length ? pillars.reduce((a, b) => (b.position.z > a.position.z ? b : a)) : null;
+  const strip = kids.find(c => !c.name && c.position.x < 0 && Math.abs((params(c).height || 0) - 0.05) < 0.01 && (params(c).depth || 0) > 2);
+  let frontZ = 0.76, rearZ = -0.34, flushX = 0.94;
+  if (vertEdges.length >= 2) {
+    const zs = vertEdges.map(c => c.position.z);
+    frontZ = Math.max(...zs); rearZ = Math.min(...zs);
+    flushX = Math.abs(vertEdges[0].position.x) + 0.002;
+  } else if (car.children[0] && car.children[0].isGroup) {
+    // The real M4 model car has no painted outline to measure: take
+    // the body side from the model itself, mirrors excluded (they
+    // are added outside the model group).
+    try {
+      const mb = new THREE.Box3().setFromObject(car.children[0]);
+      flushX = Math.max(0.8, Math.abs(mb.min.x) - 0.02);
+    } catch (e) { /* keep the default plane */ }
+  }
+  const glassX = sideGlass ? Math.abs(sideGlass.position.x) : flushX - 0.15;
+  const glassH = sideGlass ? params(sideGlass).height : 0.44;
+  const glassTop = sideGlass ? sideGlass.position.y + glassH / 2 : 1.33;
+  const glassBottom = sideGlass ? sideGlass.position.y - glassH / 2 : 0.89;
+  const beltY = glassBottom - 0.01;
+  const doorLen = frontZ - rearZ;
+  const bottomY = 0.36;
+  // Exact paint and glass from the car itself, so the door matches
+  // the body in colour, gloss and tint in every light.
+  let paintMat = null;
+  if (roof && roof.material && roof.material.clone) paintMat = roof.material.clone();
+  if (!paintMat && aPillar && aPillar.material && aPillar.material.clone) paintMat = aPillar.material.clone();
+  if (!paintMat) {
+    // Model car: the paint is the clearcoat physical material on the
+    // body meshes.
+    car.traverse(o => {
+      if (!paintMat && o.isMesh && o.material && o.material.isMeshPhysicalMaterial && o.material.clearcoat > 0) paintMat = o.material.clone();
+    });
+  }
+  if (!paintMat) {
+    let paint = 0x9aa5ad;
+    try { const def = getEquippedCarDef(); if (def && def.color) paint = new THREE.Color(def.color).getHex(); } catch (e) { /* default paint */ }
+    paintMat = new THREE.MeshPhysicalMaterial({ color: paint, metalness: 0.65, roughness: 0.28, clearcoat: 1, clearcoatRoughness: 0.12 });
+  }
+  const glassMat = (sideGlass && sideGlass.material && sideGlass.material.clone)
+    ? sideGlass.material.clone()
+    : new THREE.MeshStandardMaterial({ color: 0x8fb8cc, roughness: 0.08, metalness: 0.1, transparent: true, opacity: 0.3, depthWrite: false, side: THREE.DoubleSide });
+  const chromeMat = new THREE.MeshStandardMaterial({ color: 0xc8ccd0, roughness: 0.25, metalness: 0.9 });
+  const seamMat = new THREE.MeshStandardMaterial({ color: 0x22262b, roughness: 0.7, metalness: 0.2 });
+  const trimMat = new THREE.MeshStandardMaterial({ color: 0x2e3947, roughness: 0.88, metalness: 0.05 });
+  // Replace the static driver's-side dressing with the real door,
+  // once per car: hide the painted outline and handle, split the
+  // side glass so the front segment belongs to the door and the
+  // rear segment stays, split the chrome strip around the door,
+  // and move the B pillars to the door's rear edge, where a real
+  // B pillar stands (they sat mid-door).
+  if (!car.userData.doorFitted) {
+    car.userData.doorFitted = true;
+    for (const c of kids) {
+      if (c.position.x < 0 && (c.name === 'carDoorOutline' || c.name === 'carDoorHandle')) c.visible = false;
+      if (c.name === 'carPillar' && Math.abs(c.position.z) < 0.2) c.position.z = rearZ;
+    }
+    if (sideGlass) {
+      const p = params(sideGlass);
+      const rearGlassZ = sideGlass.position.z - p.depth / 2;
+      const splitZ = rearZ - 0.04;
+      const rearLen = Math.max(0.1, splitZ - rearGlassZ);
+      sideGlass.scale.z = rearLen / p.depth;
+      sideGlass.position.z = rearGlassZ + rearLen / 2;
+    }
+    if (strip) {
+      const p = params(strip);
+      const stripFront = strip.position.z + p.depth / 2;
+      const stripRear = strip.position.z - p.depth / 2;
+      strip.visible = false;
+      for (const [z0, z1] of [[stripRear, rearZ - 0.01], [frontZ + 0.01, stripFront]]) {
+        if (z1 - z0 < 0.05) continue;
+        const seg = new THREE.Mesh(new THREE.BoxGeometry(p.width, p.height, z1 - z0), strip.material);
+        seg.name = 'carDoorStripSeg';
+        seg.position.set(strip.position.x, strip.position.y, (z0 + z1) / 2);
+        car.add(seg);
+      }
+    }
+  }
   const hinge = new THREE.Group();
-  hinge.position.set(doorX, 0, hingeZ);
+  hinge.position.set(0, 0, frontZ);
   hinge.name = 'carDoorHinge';
-  const panelMat = new THREE.MeshStandardMaterial({ color: paint, roughness: 0.5, metalness: 0.4 });
-  const panel = new THREE.Mesh(new THREE.BoxGeometry(0.05, doorH, doorLen), panelMat);
-  panel.position.set(0, doorMidY, -doorLen / 2);
-  panel.castShadow = true;
-  panel.name = 'carDoor'; panel.userData.clickable = true;
-  hinge.add(panel);
-  // Window strip on the upper half of the door, so it reads as a car
-  // door with glass, not a plain panel.
-  const glassMat = new THREE.MeshStandardMaterial({ color: 0x10181f, roughness: 0.15, metalness: 0.7, transparent: true, opacity: 0.55 });
-  const win = new THREE.Mesh(new THREE.BoxGeometry(0.02, doorH * 0.32, doorLen * 0.78), glassMat);
-  win.position.set(-0.03, doorTop - doorH * 0.2, -doorLen / 2);
-  hinge.add(win);
-  // Chrome handle near the rear edge (the edge that swings out), at
-  // hand height, on the outer face.
-  const handle = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.05, 0.22), new THREE.MeshStandardMaterial({ color: 0xc8ccd0, roughness: 0.25, metalness: 0.9 }));
-  handle.position.set(-0.045, 1.0, -doorLen + 0.15);
-  hinge.add(handle);
+  const add = (w, h, d, x, y, z, mat, name, rx) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    m.position.set(x, y, z - frontZ);
+    if (rx) m.rotation.x = rx;
+    m.castShadow = true;
+    if (name) m.name = name;
+    hinge.add(m);
+    return m;
+  };
+  // Lower door panel: outer face flush with the body side, thickness
+  // mostly inside the body, top at the beltline under the glass.
+  const panel = add(0.04, beltY - bottomY, doorLen, -(flushX - 0.02), (beltY + bottomY) / 2, (frontZ + rearZ) / 2, paintMat, 'carDoor');
+  panel.userData.clickable = true;
+  
+  // Shoulder ledge from the panel top in to the window frame, so the
+  // door top steps in to the glass plane like a real door.
+  add(flushX - glassX + 0.02, 0.03, doorLen - 0.03, -(flushX + glassX) / 2, beltY + 0.012, (frontZ + rearZ) / 2, paintMat, 'carDoorShoulder');
+  // Window frame in body colour: rear post over the B pillar, top
+  // rail under the roof rail, slanted front post following the
+  // A pillar slope.
+  const frameH = glassTop - beltY;
+  add(0.05, frameH + 0.04, 0.07, -glassX, beltY + frameH / 2, rearZ + 0.035, paintMat, 'carDoorFrame');
+  add(0.12, 0.05, doorLen - 0.24, -(glassX - 0.03), glassTop + 0.02, (frontZ + rearZ) / 2 - 0.06, paintMat, 'carDoorFrame');
+  const postLen = frameH + 0.1;
+  const post = add(0.05, postLen, 0.07, -glassX, beltY + frameH / 2, frontZ - 0.14, paintMat, 'carDoorFrame', -0.42);
+  post.castShadow = true;
+  // Door glass in the cabin glass plane, top edge sheared back to
+  // follow the slanted front post.
+  const glassGeo = new THREE.BoxGeometry(0.03, frameH - 0.03, doorLen - 0.2);
+  const gp = glassGeo.attributes.position;
+  for (let i = 0; i < gp.count; i++) {
+    const y = gp.getY(i);
+    if (gp.getZ(i) > 0) gp.setZ(i, gp.getZ(i) - (y + (frameH - 0.03) / 2) * 0.36);
+  }
+  glassGeo.computeVertexNormals();
+  const doorGlass = new THREE.Mesh(glassGeo, glassMat);
+  doorGlass.name = 'carDoorGlass';
+  doorGlass.position.set(-(glassX + 0.001), beltY + frameH / 2, (frontZ + rearZ) / 2 - frontZ);
+  hinge.add(doorGlass);
+  // Panel seam lines on the flush outer face, so the closed door
+  // reads as a door in the bodywork, not a blank side.
+  add(0.006, beltY - bottomY - 0.02, 0.014, -(flushX + 0.001), (beltY + bottomY) / 2, frontZ - 0.008, seamMat, 'carDoorSeam');
+  add(0.006, beltY - bottomY - 0.02, 0.014, -(flushX + 0.001), (beltY + bottomY) / 2, rearZ + 0.008, seamMat, 'carDoorSeam');
+  add(0.006, 0.014, doorLen - 0.02, -(flushX + 0.001), bottomY + 0.01, (frontZ + rearZ) / 2, seamMat, 'carDoorSeam');
+  // Chrome strip segment on the door, level with the body strip, so
+  // the strip runs unbroken along the closed car.
+  if (strip) add(0.02, 0.05, doorLen - 0.02, -(flushX + 0.004), strip.position.y, (frontZ + rearZ) / 2, strip.material, 'carDoorStrip');
+  // Handle at hand height just under the beltline, near the rear
+  // edge, sitting on the flush face.
+  const handle = add(0.035, 0.045, 0.2, -(flushX + 0.012), beltY - 0.13, rearZ + 0.18, chromeMat, 'carDoorHandleMoving');
+  handle.userData.clickable = true;
+  // Inner trim panel and pull, seen when the door is open.
+  add(0.015, beltY - bottomY - 0.1, doorLen - 0.12, -(flushX - 0.048), (beltY + bottomY) / 2, (frontZ + rearZ) / 2, trimMat, 'carDoorTrim');
+  add(0.03, 0.04, 0.18, -(flushX - 0.07), beltY - 0.16, rearZ + 0.2, chromeMat, 'carDoorInnerHandle');
   // Generous invisible hit box around the whole door, so a tap on the
   // door (or just beside it) opens it instead of missing.
   const hit = new THREE.Mesh(new THREE.BoxGeometry(0.6, 1.7, doorLen + 0.4), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }));
-  hit.position.set(0, 0.95, -doorLen / 2);
+  hit.position.set(-flushX, 0.95, (frontZ + rearZ) / 2 - frontZ);
   hit.name = 'carDoor'; hit.userData.clickable = true;
+  
   hinge.add(hit);
   car.add(hinge);
   return { group: hinge, panel, hit };
@@ -3078,6 +3199,7 @@ function startRentalDrive() {
     // seating and driving the wrapper put him at (0, 0) facing south.
     const rentalCar = (stationRental.group.children || []).find(c => c.userData && c.userData.carName === 'Rental car') || stationRental.group;
     const seated = seatPlayerInParkedCar(rentalCar, { x: 3.0, z: 309, yaw: 0 }, null, { quiet: true });
+    setObjectives(['Drive the rental car to the water facility: hold GAS (or W) to drive forward, BRAKE (or S) to brake'], 0);
     if (!seated) throw new Error('could not seat the player in the rental car');
     spendMoney(0.05);
     toast('Rental car - 0.05 ZAMA. Balance: ' + moneyFmt(getBalance()) + '.');
@@ -6126,8 +6248,12 @@ function prepareJoinRoad(toKey, car, gate, dir, parent) {
     forward.y = 0;
     if (forward.lengthSq() < 0.01) forward.set(0, 0, dir);
     forward.normalize();
-    const side = gate.x >= 0 ? 1 : -1;
-    const desiredLocalX = -side * 9;
+    // The gate crossing lands in the player's own lane, facing with
+    // the traffic. The old offset put the car at road-local x -9,
+    // off the road among the lamps and poles on the oncoming side,
+    // easing only to the left edge: he drove against the traffic
+    // flow with a pole in the camera (user screenshot 2026-12-13).
+    const desiredLocalX = DRIVE_LANE_X;
     travelGroup.rotation.set(0, Math.atan2(-forward.x, -forward.z), 0);
     const localPoint = new THREE.Vector3(desiredLocalX, 0, 0).applyEuler(travelGroup.rotation);
     travelGroup.position.copy(crossing).sub(localPoint);
@@ -6299,7 +6425,7 @@ function driveSpeedStep(speed, gas, brake, dt, maxF, maxR, creep, gear) {
     if (speed > 0) {
       const next = Math.max(0, speed - 10 * dt);
       if (next === 0) { gear.reversing = false; gear.stopped = true; }
-      gear.brakeDown = true;
+      gear.brakeDown = true; gear.pressAtStop = false; gear.brakeHold = 0;
       return next;
     }
     if (speed < 0 || gear.reversing) {
@@ -6308,17 +6434,26 @@ function driveSpeedStep(speed, gas, brake, dt, maxF, maxR, creep, gear) {
       gear.brakeDown = true;
       return Math.max(-maxR, speed - 6 * dt);
     }
-    // Stopped: only a fresh brake press selects reverse.
-    if (!gear.brakeDown) {
+    // Stopped: reverse is deliberate. A short BRAKE click at a
+    // standstill is just a brake, never reverse gear: he clicks
+    // BRAKE and GAS alternately, and a click that selected reverse
+    // crept the rental backward before GAS cancelled it (user
+    // 2026-12-13, "the motor is in reverse"). Holding BRAKE at a
+    // stop for a beat selects reverse, so backing up still works
+    // when he means it.
+    if (!gear.brakeDown) { gear.brakeDown = true; gear.brakeHold = 0; gear.pressAtStop = true; }
+    if (gear.pressAtStop) gear.brakeHold = (gear.brakeHold || 0) + dt;
+    if (gear.pressAtStop && gear.brakeHold >= 0.35) {
       gear.reversing = true;
       gear.stopped = false;
-      gear.brakeDown = true;
       return Math.max(-maxR, -6 * dt);
     }
     gear.stopped = true;
+    return 0;
+    gear.stopped = true;
     return 0; // brake held through the stop: hold still, never reverse
   }
-  gear.brakeDown = false;
+  gear.brakeDown = false; gear.brakeHold = 0; gear.pressAtStop = false;
   if (speed < 0) {
     const next = Math.min(0, speed + 4 * dt);
     if (next === 0) { gear.reversing = false; gear.stopped = true; }
@@ -6487,7 +6622,7 @@ function beginLotExitDrive(toKey, onArrive, opts) {
   let yawDiff = wantYaw - lotExitYaw;
   while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
   while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
-  const driveBanner = 'Driving out to ' + destName + ' - hold GAS (or W) to drive out forward, A/D or the arrow keys to steer. Drive through the green DRIVE OUT gate and steer into your lane to join the road. BRAKE (or S) brakes, and a fresh BRAKE press at a stop reverses. H to honk, Esc or Skip to go straight to the road.';
+  const driveBanner = 'Driving out to ' + destName + ' - hold GAS (or W) to drive out forward, A/D or the arrow keys to steer. Drive through the green DRIVE OUT gate and steer into your lane to join the road. BRAKE (or S) brakes, and hold BRAKE at a stop to reverse. H to honk, Esc or Skip to go straight to the road.';
   lotExitTurn = Math.abs(yawDiff) > 0.6
     ? { from: lotExitYaw, to: lotExitYaw + yawDiff, t: 0, dur: Math.max(0.7, Math.abs(yawDiff) / 1.9), banner: driveBanner }
     : null;
@@ -6571,7 +6706,9 @@ function updateLotExitDrive(dt, t) {
   } catch (e) { /* car is best effort */ }
   // Camera: chase behind the car, or in-car from the driver's seat.
   try { positionDriveCamera(camera, lotExitCar, lotExitView, state.yaw, state.pitch); } catch (e) { /* camera is best effort */ }
-  updateDoorSwing(dt);
+  // No door swing while driving out: closeCarDoors above owns the
+  // door, and a swing left from an earlier get-out must not reopen
+  // it behind that call.
   if (mission2.visible) { try { updateGuardPatrol(t, dt); } catch (e) { /* guards are best effort */ } }
   // Driven fully through the gate, in the corridor, moving outward:
   // the lot is behind him and the road takes over. Nothing else
@@ -6656,6 +6793,7 @@ function cancelLotExitDrive() {
   // stay set, or the next drive he takes would be mislabelled a
   // rental drive (rental car, rental banner, rental drive-in).
   travelRental = false;
+  if (!mission1Started) setObjectives(['Take the rental car to the water facility: walk to the rental car and click it'], 0);
   try { hideDriveControls(); } catch (e) { /* controls are best effort */ }
   try { hideActionBanner(); } catch (e) { /* banner is best effort */ }
   try { hideGetOutButton(); } catch (e) { /* button is best effort */ }
@@ -7277,6 +7415,31 @@ function endTravelDrive(fromSkip) {
   }
   travelRental = false;
 }
+// Keep the drive camera inside the road corridor: orbiting or the
+// close view must never put it inside a lamp pole, a tree or the
+// roadside dressing between the camera and the car (user screenshot
+// 2026-12-13, a pole filling the middle of the frame). The camera
+// is pulled toward the car until its road-local x is inside the
+// corridor, so the car stays framed and nothing blocks the view.
+function clampDriveCameraToRoad(car) {
+  if (!car || !travelGroup) return;
+  try {
+    travelGroup.updateMatrixWorld(true);
+    const local = travelGroup.worldToLocal(camera.position.clone());
+    if (Math.abs(local.x) <= 8.2) return;
+    const carLocal = travelGroup.worldToLocal(car.getWorldPosition(new THREE.Vector3()));
+    const dx = local.x - carLocal.x;
+    if (Math.abs(dx) < 0.01) return;
+    const want = (local.x > 0 ? 8.2 : -8.2);
+    const k = (want - carLocal.x) / dx;
+    if (k <= 0 || k >= 1) return;
+    local.x = want;
+    local.z = carLocal.z + (local.z - carLocal.z) * k;
+    local.y = carLocal.y + (local.y - carLocal.y) * k;
+    camera.position.copy(travelGroup.localToWorld(local));
+    camera.lookAt(car.getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0, 1.0, 0)));
+  } catch (e) { /* camera clamp is best effort */ }
+}
 function updateTravelDrive(dt, t) {
   if (!travelActive) return;
   // travelT is the elapsed drive clock, used only for traffic timing
@@ -7363,6 +7526,7 @@ function updateTravelDrive(dt, t) {
     // Nose tips toward the steering direction, so the steer reads.
     driveCar.rotation.y = Math.PI - steer * 0.12;
     positionDriveCamera(camera, driveCar, driveView, state.yaw, state.pitch);
+    clampDriveCameraToRoad(driveCar);
     if (driveCar.position.z < -42) finishJoinRoad();
   } else {
     camera.position.z -= driveSpeed * dt;
@@ -7418,6 +7582,19 @@ function updateTravelDrive(dt, t) {
       c.group.position.z = wrapZ;
       c.group.position.x = c.baseX;
       c.signal = null; c.phase = null;
+    }
+    // Never touching his car: whatever the braking above decided, a
+    // traffic car in his corridor keeps a real gap. The taxi in the
+    // 2026-12-13 screenshot sat nose-on his rear bumper; a car that
+    // ends up too close behind (or ahead, oncoming) is eased back
+    // to a clear gap instead of resting against him.
+    if (driveCar && Math.abs(c.group.position.x - driveCarX) < (c.halfW || 0.93) + 0.93 + 0.2) {
+      const gapC = c.oncoming ? driveCar.position.z - c.group.position.z : c.group.position.z - driveCar.position.z;
+      const gapE = gapC - ((c.halfL || 2.2) + 2.2);
+      if (gapC > 0 && gapE < 2.5) {
+        const push = 2.5 - gapE;
+        c.group.position.z += c.oncoming ? -push : push;
+      }
     }
     // Indicators: a car about to change lanes signals first (1.5 s
     // of blinking on the turning side), then drifts across, then
