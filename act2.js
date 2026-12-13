@@ -4140,6 +4140,14 @@ const DRIVE_REVERSE_MAX = 4, DRIVE_STEER_SPEED = 2.5, DRIVE_STEER_MAX = 5.7; // 
 let driveCarX = DRIVE_LANE_X; // the car's lateral position on the road
 const driveKeys = {};
 let drivePedalGas = false, drivePedalBrake = false;
+// A GAS click counts, not only a hold: he clicks the pedal with the
+// mouse, again and again, and a 100 ms press barely moved the car
+// before friction ate it, so forward looked broken (user recording
+// 2026-12-13, Long Island City). Each GAS press drives forward for
+// at least this long; holding GAS drives for as long as it is held.
+// A BRAKE press cancels the pulse at once.
+let driveGasPulseUntil = 0;
+function gasPedalDown() { return drivePedalGas || performance.now() < driveGasPulseUntil; }
 let driveControlsEl = null, driveKeyHandler = null, driveKeyUpHandler = null;
 const DRIVE_MAX_SPEED = 12, DRIVE_CREEP_SPEED = 3, DRIVE_ROAD_LEN = 720;
 // The player's own car in the drive, with the driver (player avatar)
@@ -5985,8 +5993,8 @@ function showDriveControls() {
     };
     // GAS and BRAKE are mutually exclusive, latest press wins: a
     // brake left stuck down can never fight or follow a GAS press.
-    hold(document.getElementById('driveGasBtn'), () => { drivePedalGas = true; drivePedalBrake = false; }, () => { drivePedalGas = false; });
-    hold(document.getElementById('driveBrakeBtn'), () => { drivePedalBrake = true; drivePedalGas = false; }, () => { drivePedalBrake = false; });
+    hold(document.getElementById('driveGasBtn'), () => { drivePedalGas = true; drivePedalBrake = false; driveGasPulseUntil = performance.now() + 700; }, () => { drivePedalGas = false; });
+    hold(document.getElementById('driveBrakeBtn'), () => { drivePedalBrake = true; drivePedalGas = false; driveGasPulseUntil = 0; }, () => { drivePedalBrake = false; });
     wireDriveInputClear();
     document.getElementById('driveViewBtn').onclick = () => toggleDriveView();
     document.getElementById('driveHornBtn').onclick = () => { try { sfxHorn(1); } catch (e) { /* horn is decoration */ } };
@@ -6336,7 +6344,7 @@ function wireDriveInputClear() {
   const clearAll = () => {
     for (const k in driveKeys) driveKeys[k] = false;
     lotExitKeys = {}; lotEntryKeys = {};
-    drivePedalGas = false; drivePedalBrake = false;
+    drivePedalGas = false; drivePedalBrake = false; driveGasPulseUntil = 0;
   };
   try { addEventListener('blur', clearAll); } catch (e) { /* ignore */ }
   try { document.addEventListener('visibilitychange', () => { if (document.hidden) clearAll(); }); } catch (e) { /* ignore */ }
@@ -6400,6 +6408,7 @@ function beginLotExitDrive(toKey, onArrive, opts) {
   lotExitYaw = car.rotation.y || 0;
   lotExitSpeed = 0; state.yaw = 0; state.pitch = 0; try { setThirdPerson(true); } catch (e) { /* camera state is best effort */ } lotExitView = getDriveCameraView();
   lotExitKeys = {};
+  drivePedalGas = false; drivePedalBrake = false; driveGasPulseUntil = 0;
   lotExitGear = newDriveGear();
   closeCarDoors(car); // driving out starts with the door fully shut
   // The gate: two glowing posts and a DRIVE OUT board at the lot
@@ -6515,11 +6524,17 @@ function updateLotExitDrive(dt, t) {
       const banner = lotExitTurn.banner;
       lotExitTurn = null;
       lotExitGear = newDriveGear();
+      // GAS clicked while the car was turning still counts: drive
+      // forward as soon as the turn finishes instead of ignoring
+      // the clicks he already made.
+      if (gasPedalDown() || lotExitKeys['w'] || lotExitKeys['arrowup']) {
+        driveGasPulseUntil = Math.max(driveGasPulseUntil, performance.now() + 700);
+      }
       try { showActionBanner(banner); } catch (e) { /* banner is best effort */ }
     }
     return;
   }
-  const gas = lotExitKeys['w'] || lotExitKeys['arrowup'] || drivePedalGas;
+  const gas = lotExitKeys['w'] || lotExitKeys['arrowup'] || gasPedalDown();
   const brake = lotExitKeys['s'] || lotExitKeys['arrowdown'] || drivePedalBrake;
   const steer = ((lotExitKeys['d'] || lotExitKeys['arrowright']) ? 1 : 0) - ((lotExitKeys['a'] || lotExitKeys['arrowleft']) ? 1 : 0);
   lotExitSpeed = driveSpeedStep(lotExitSpeed, gas, brake, dt, LOT_EXIT_MAX_SPEED, LOT_EXIT_REVERSE_MAX, 0, lotExitGear);
@@ -6834,7 +6849,7 @@ function updateLotEntryDrive(dt, t) {
   // The car is gone: park at once, so the arrival still runs instead
   // of stranding the drive-in with nothing to drive.
   if (!lotEntryCar) { finishLotEntryDrive(true); return; }
-  const gas = lotEntryKeys['w'] || lotEntryKeys['arrowup'] || drivePedalGas;
+  const gas = lotEntryKeys['w'] || lotEntryKeys['arrowup'] || gasPedalDown();
   const brake = lotEntryKeys['s'] || lotEntryKeys['arrowdown'] || drivePedalBrake;
   const steer = ((lotEntryKeys['d'] || lotEntryKeys['arrowright']) ? 1 : 0) - ((lotEntryKeys['a'] || lotEntryKeys['arrowleft']) ? 1 : 0);
   lotEntrySpeed = driveSpeedStep(lotEntrySpeed, gas, brake, dt, LOT_ENTRY_MAX_SPEED, LOT_ENTRY_REVERSE_MAX, 0, lotEntryGear);
@@ -7287,7 +7302,7 @@ function updateTravelDrive(dt, t) {
   // Letting go settles back to a 3 m/s creep. The road is 720 m long
   // and loops, so the drive never runs out of road: at full speed the
   // car laps it just as the longest leg's miles run out.
-  const gas = driveKeys['w'] || driveKeys['arrowup'] || drivePedalGas;
+  const gas = driveKeys['w'] || driveKeys['arrowup'] || gasPedalDown();
   const brake = driveKeys['s'] || driveKeys['arrowdown'] || drivePedalBrake;
   const steer = ((driveKeys['d'] || driveKeys['arrowright']) ? 1 : 0) - ((driveKeys['a'] || driveKeys['arrowleft']) ? 1 : 0);
   driveSpeed = driveSpeedStep(driveSpeed, gas, brake, dt, DRIVE_MAX_SPEED, DRIVE_REVERSE_MAX, DRIVE_CREEP_SPEED, driveGear);
