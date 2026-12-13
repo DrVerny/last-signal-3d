@@ -11,7 +11,7 @@
 // dialogue line, so it runs even when the voice is muted or unavailable.
 
 import { characterKey, setSpeakingCharacter, clearSpeakingCharacter } from './gestures.js';
-import { isSoundMuted } from './sound.js';
+import { isSoundMuted, duckBackground, releaseDuck } from './sound.js';
 
 const VOICE_PROFILES = {
   // pitch: 0 to 2 (1 is the voice's natural pitch). rate: 0.1 to 10.
@@ -108,6 +108,8 @@ export function speakLine(who, text, onDone) {
     doneCalled = true;
     if (safetyTimer) { clearTimeout(safetyTimer); safetyTimer = null; }
     if (startCheckTimer) { clearTimeout(startCheckTimer); startCheckTimer = null; }
+    // The line is over: let the background back up.
+    try { releaseDuck(); } catch (e) { /* ignore */ }
     if (typeof onDone === 'function') {
       try { onDone(); } catch (e) { /* callback must never break speech */ }
     }
@@ -157,6 +159,9 @@ export function speakLine(who, text, onDone) {
         }
       } catch (e) { /* ignore */ }
     }, 1000);
+    // Spoken dialogue comes through clear: ambience and music drop
+    // under the line and come back up when it ends (see done).
+    try { duckBackground(0.22, speechMs / 1000); } catch (e) { /* ignore */ }
     synth.resume();
     synth.speak(u);
   } catch (e) { /* speech must never break the game */ done(); }
