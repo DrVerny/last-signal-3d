@@ -10,7 +10,7 @@ import { initZamaUI } from './zama.js';
 import { showActionBanner, hideActionBanner, showTrekGuide, hideTrekGuide, updateTrekGuide, flashScreen, dist2D, makeActionMarker, showBriefing, makePedestrian, updatePedestrian, makeCrowd, makePedestrianGroup, attachObstacles, separateCrowd } from './action.js';
 import { makeRiggedPerson, updateRiggedPerson, getCrowdModels, onCrowdReady, applyLook, atlasImageReady } from './crowd.js';
 import { grantPayout, openStore, getEquippedCarDef, getBalance, moneyFmt, spendMoney, getFuel, consumeFuelMiles } from './economy.js';
-import { moveDelta, applyPlayerPresence, beginPlayerFrame, setPlayerPos, getPlayerPos, buildCar, buildPlayerCar, hasKey, giveKey, getAvatar, setAvatarPose, detachAvatar, getZoom, setThirdPerson, isThirdPerson, positionDriveCamera, resolveMove, addBoxCollider, clearPinchPointers } from './player.js';
+import { moveDelta, applyPlayerPresence, beginPlayerFrame, setPlayerPos, getPlayerPos, buildCar, buildPlayerCar, hasKey, giveKey, getAvatar, setAvatarPose, detachAvatar, getZoom, setThirdPerson, isThirdPerson, getCameraView, cycleCameraView, getDriveCameraView, cameraViewLabel, beginClimbCamera, endClimbCamera, frameClimbCamera, positionDriveCamera, resolveMove, addBoxCollider, clearPinchPointers } from './player.js';
 import { buildAstoriaReal } from './astoria.js';
 // THE LAST SIGNAL - Act II: City of Wires - 3D prototype
 // Three missions from the script (short original dialogue in its spirit;
@@ -51,7 +51,7 @@ const OBJ2 = [
   'Read what was left on the wall: click the manifesto on the wall'
 ];
 const OBJ3 = [
-  'Climb the maintenance catwalk to the upper deck: press and hold the planks',
+  'Climb the maintenance catwalk to the upper deck: press and hold the planks, hold S or the down arrow to climb back down',
   'Cross the gap - Caleb freezes: press SPACE or tap the prompt, then choose',
   'Face Derrick Shaw on the bridge: click Derrick Shaw',
   'Bring him down without breaking the bridge: pick a choice in the talk'
@@ -971,10 +971,10 @@ function getOutOfParkedCar() {
 // and again on get-out, so the on-foot facing is never affected).
 function updateParkedSeatView() {
   if (!parkedSeat || !parkedSeat.car) return;
-  // C toggles the shared first/third-person state. Third person is
-  // the orbit view behind the driver's side; first person is the
-  // seated eye point. Dragging orbits in third person.
-  positionDriveCamera(camera, parkedSeat.car, isThirdPerson() ? 'chase' : 'incar', state.yaw, state.pitch);
+  // C cycles the shared first, second and third views. Second and
+  // third are orbit views behind the driver's side (close and wide);
+  // first is the seated eye point. Dragging orbits in second/third.
+  positionDriveCamera(camera, parkedSeat.car, getDriveCameraView(), state.yaw, state.pitch);
 }
 // Swing the car door after a get-out: it opens to about 66 degrees
 // over half a second, holds open for a beat so he sees it, then swings
@@ -1506,7 +1506,7 @@ function resetView() {
   // hold prompt silently (its callback would advance the climb from
   // the reset spot) and put his feet back on the deck.
   try {
-    if (catwalkClimb) { dismissQTE(); catwalkClimb = null; climbHolding = false; catwalkGroundY = 0; }
+    if (catwalkClimb) { dismissQTE(); catwalkClimb = null; climbHolding = false; catwalkGroundY = 0; } catwalkDownHeld = false; try { endClimbCamera(); } catch (e) { /* ignore */ } try { hideCatwalkDownBtn(); } catch (e) { /* ignore */ }
   } catch (e) { /* climb state is declared below; a reset before it exists has nothing to clear */ }
   try { clearPinchPointers(); } catch (e) { /* ignore */ }
   if (inValveRoom) {
@@ -5922,19 +5922,18 @@ function showDriveHood() {
   driveHoodEl.style.display = 'block';
 }
 function hideDriveHood() { if (driveHoodEl) driveHoodEl.style.display = 'none'; }
-// Switch the driving camera between the chase view (third-person, see
-// yourself driving) and the in-car view (from the driver's seat, the
-// steering wheel in front of you). The hood overlay only shows in the
-// chase view; in-car you see the real hood.
-function toggleDriveView() {
-  // During the drive-out the exit phase owns the view (same toggle).
-  if (lotExitActive) { toggleLotExitView(); return; }
-  // During the drive-in the entry phase owns the view (same toggle).
-  if (lotEntryActive) { toggleLotEntryView(); return; }
-  driveView = driveView === 'chase' ? 'incar' : 'chase';
-  try { setThirdPerson(driveView === 'chase'); } catch (e) { /* camera state is best effort */ }
+// Cycle the driving camera through first view (seated eye point),
+// second view (close behind the driver, character big in frame) and
+// third view (wide chase), the same shared cycle as on foot.
+function toggleDriveView(ev) {
+  // During the drive-out the exit phase owns the view (same cycle).
+  if (lotExitActive) { toggleLotExitView(ev); return; }
+  // During the drive-in the entry phase owns the view (same cycle).
+  if (lotEntryActive) { toggleLotEntryView(ev); return; }
+  try { cycleCameraView(ev); } catch (e) { /* camera state is best effort */ }
+  driveView = getDriveCameraView();
   const b = document.getElementById('driveViewBtn');
-  if (b) b.textContent = driveView === 'chase' ? 'View: 3rd person (C)' : 'View: In-car (C)';
+  if (b) b.textContent = 'View: ' + cameraViewLabel() + ' person (C)';
   // No hood overlay in either view: third person must show the
   // whole car and driver, and first person sees the real hood.
   hideDriveHood();
@@ -5968,7 +5967,7 @@ function showDriveControls() {
   }
   driveControlsEl.style.display = 'block';
   const vb = document.getElementById('driveViewBtn');
-  if (vb) vb.textContent = 'View: 3rd person (C)';
+  if (vb) vb.textContent = 'View: ' + cameraViewLabel() + ' person (C)';
 }
 function hideDriveControls() {
   if (driveControlsEl) driveControlsEl.style.display = 'none';
@@ -6036,7 +6035,7 @@ function beginLotExitDrive(toKey, onArrive, opts) {
   lotExitGate = { x: gate.x, z: gate.z, dir: dir, edge: edge };
   lotExitX = startX; lotExitZ = startZ;
   lotExitYaw = car.rotation.y || 0;
-  lotExitSpeed = 0; lotExitView = 'chase'; state.yaw = 0; state.pitch = 0; try { setThirdPerson(true); } catch (e) { /* camera state is best effort */ }
+  lotExitSpeed = 0; state.yaw = 0; state.pitch = 0; try { setThirdPerson(true); } catch (e) { /* camera state is best effort */ } lotExitView = getDriveCameraView();
   lotExitKeys = {};
   // The gate: two glowing posts and a DRIVE OUT board at the lot
   // edge, so the way out is visible from the driver's seat.
@@ -6067,7 +6066,7 @@ function beginLotExitDrive(toKey, onArrive, opts) {
       try { e.preventDefault(); } catch (err) { /* ignore */ }
     }
     if (k === 'escape') { finishLotExitDrive(); return; }
-    if (k === 'c' && !e.repeat) { toggleLotExitView(); return; }
+    if (k === 'c' && !e.repeat) { toggleLotExitView(e); return; }
     if (k === 'h' && !e.repeat) { try { sfxHorn(1); } catch (err) { /* horn is decoration */ } return; }
     if (k === 'w' || k === 'a' || k === 's' || k === 'd' || k === 'arrowup' || k === 'arrowleft' || k === 'arrowdown' || k === 'arrowright') lotExitKeys[k] = true;
   };
@@ -6134,11 +6133,11 @@ function updateLotExitDrive(dt, t) {
     finishLotExitDrive();
   }
 }
-function toggleLotExitView() {
-  lotExitView = lotExitView === 'chase' ? 'incar' : 'chase';
-  try { setThirdPerson(lotExitView === 'chase'); } catch (e) { /* camera state is best effort */ }
+function toggleLotExitView(ev) {
+  try { cycleCameraView(ev); } catch (e) { /* camera state is best effort */ }
+  lotExitView = getDriveCameraView();
   const b = document.getElementById('driveViewBtn');
-  if (b) b.textContent = lotExitView === 'chase' ? 'View: 3rd person (C)' : 'View: In-car (C)';
+  if (b) b.textContent = 'View: ' + cameraViewLabel() + ' person (C)';
   hideDriveHood();
 }
 function endLotExitPhase() {
@@ -6288,7 +6287,7 @@ function beginLotEntryDrive(toKey, onArrive, opts) {
   lotEntrySpot = spot; lotEntryBounds = bounds;
   lotEntryX = start.x; lotEntryZ = start.z;
   lotEntryYaw = Math.PI;
-  lotEntrySpeed = 0; lotEntryView = 'chase'; state.yaw = 0; state.pitch = 0; try { setThirdPerson(true); } catch (e) { /* camera state is best effort */ }
+  lotEntrySpeed = 0; state.yaw = 0; state.pitch = 0; try { setThirdPerson(true); } catch (e) { /* camera state is best effort */ } lotEntryView = getDriveCameraView();
   lotEntryKeys = {};
   // The marked spot: the PARK HERE marker at the bay entrance.
   try { lotEntrySpotMesh = buildLotEntryMarker(parent, spot); } catch (e) { lotEntrySpotMesh = null; /* marker is decoration */ }
@@ -6321,7 +6320,7 @@ function beginLotEntryDrive(toKey, onArrive, opts) {
       try { e.preventDefault(); } catch (err) { /* ignore */ }
     }
     if (k === 'escape') { finishLotEntryDrive(true); return; }
-    if (k === 'c' && !e.repeat) { toggleLotEntryView(); return; }
+    if (k === 'c' && !e.repeat) { toggleLotEntryView(e); return; }
     if (k === 'h' && !e.repeat) { try { sfxHorn(1); } catch (err) { /* horn is decoration */ } return; }
     if (k === 'w' || k === 'a' || k === 's' || k === 'd' || k === 'arrowup' || k === 'arrowleft' || k === 'arrowdown' || k === 'arrowright') lotEntryKeys[k] = true;
   };
@@ -6381,11 +6380,11 @@ function updateLotEntryDrive(dt, t) {
     finishLotEntryDrive(false);
   }
 }
-function toggleLotEntryView() {
-  lotEntryView = lotEntryView === 'chase' ? 'incar' : 'chase';
-  try { setThirdPerson(lotEntryView === 'chase'); } catch (e) { /* camera state is best effort */ }
+function toggleLotEntryView(ev) {
+  try { cycleCameraView(ev); } catch (e) { /* camera state is best effort */ }
+  lotEntryView = getDriveCameraView();
   const b = document.getElementById('driveViewBtn');
-  if (b) b.textContent = lotEntryView === 'chase' ? 'View: 3rd person (C)' : 'View: In-car (C)';
+  if (b) b.textContent = 'View: ' + cameraViewLabel() + ' person (C)';
   hideDriveHood();
 }
 function endLotEntryPhase() {
@@ -6626,7 +6625,7 @@ function startTravelDrive(toKey, onArrive) {
   // W is gas, S is brake then reverse, A/D steer left/right, C switches
   // the camera view, Escape (or the Skip button) arrives at once. The
   // on-screen GAS and BRAKE pedals do the same on touch.
-  driveSpeed = DRIVE_CREEP_SPEED; driveView = 'chase'; try { setThirdPerson(true); } catch (e) { /* camera state is best effort */ }
+  driveSpeed = DRIVE_CREEP_SPEED; try { setThirdPerson(true); } catch (e) { /* camera state is best effort */ } driveView = getDriveCameraView();
   driveKeys.w = driveKeys.a = driveKeys.s = driveKeys.d = false;
   driveKeys.arrowup = driveKeys.arrowleft = driveKeys.arrowdown = driveKeys.arrowright = false;
   // Pedals too: a pedal press whose release was lost (pointer capture
@@ -6637,7 +6636,7 @@ function startTravelDrive(toKey, onArrive) {
     if (!travelActive) return;
     const k = (e.key || '').toLowerCase();
     if (k === 'escape') { endTravelDrive(true); return; }
-    if (k === 'c' && !e.repeat) { e.stopPropagation(); e.preventDefault(); toggleDriveView(); return; }
+    if (k === 'c' && !e.repeat) { e.stopPropagation(); e.preventDefault(); toggleDriveView(e); return; }
     // Horn: H honks the car horn, one short honk per press (key
     // repeat does not re-honk). The H key is free during a drive:
     // the home chooser's H is guarded by __lsHomeActive /
@@ -7747,7 +7746,7 @@ function startMission3() {
   // resetView below uses this mission's bounds, not the valve room's.
   inValveRoom = false;
   state.mission = 3; state.climbStep = 0; state.gapDone = false;
-  try { catwalkClimb = null; catwalkTargets = null; catwalkGroundY = 0; climbHolding = false; gapQteDone = false; } catch (e) { /* declared below */ }
+  try { catwalkClimb = null; catwalkTargets = null; catwalkStartZ = null; catwalkGroundY = 0; climbHolding = false; catwalkDownHeld = false; gapQteDone = false; } catch (e) { /* declared below */ }
   resetView();
   // Third person on entering the mission, so the player sees himself.
   try { setThirdPerson(true); } catch (e) { /* camera is best effort */ }
@@ -7840,8 +7839,70 @@ function updateDeckChase(dt) {
 // and a click from the south end both climb forward, never backward
 // by teleport.
 let climbHolding = false, gapQteDone = false, gapActive = false;
-let catwalkClimb = null; // { progress, auto, fromX, fromZ, fromY, toZ, dirX, dirZ, rung }
+let catwalkClimb = null; // { progress, auto, dir, fromX, fromZ, fromY, toZ, dirX, dirZ, rung }
 let catwalkTargets = null; // the three z targets for this climb
+let catwalkStartZ = null; // where the climb began, the foot of the descent
+let catwalkDownHeld = false; // CLIMB DOWN touch button held
+let catwalkDownBtn = null;
+function catwalkDownBtnGet() {
+  if (catwalkDownBtn) return catwalkDownBtn;
+  const b = document.createElement('button');
+  b.id = 'catwalkDownBtn'; b.type = 'button'; b.textContent = 'CLIMB DOWN (hold)';
+  b.style.cssText = 'position:fixed;right:16px;bottom:110px;z-index:40;display:none;background:#ffd166;color:#111;border:0;border-radius:10px;padding:14px 20px;font-size:17px;font-weight:700;cursor:pointer;box-shadow:0 2px 10px rgba(0,0,0,0.4);';
+  b.addEventListener('pointerdown', e => { e.preventDefault(); catwalkDownHeld = true; });
+  b.addEventListener('pointerup', () => { catwalkDownHeld = false; });
+  b.addEventListener('pointercancel', () => { catwalkDownHeld = false; });
+  b.addEventListener('pointerleave', () => { catwalkDownHeld = false; });
+  document.body.appendChild(b);
+  catwalkDownBtn = b;
+  return b;
+}
+function hideCatwalkDownBtn() { try { catwalkDownBtnGet().style.display = 'none'; } catch (e) { /* ignore */ } catwalkDownHeld = false; }
+function updateCatwalkDownBtn() {
+  const show = state.mission === 3 && !climbHolding
+    && state.climbStep >= 1 && state.climbStep <= 2
+    && document.getElementById('dialogue').classList.contains('hidden');
+  catwalkDownBtnGet().style.display = show ? '' : 'none';
+  if (!show) catwalkDownHeld = false;
+}
+// Climb back down one step, plank by plank: hold S, the down arrow, or
+// the CLIMB DOWN button. Release rests him gripping the planks; hold
+// again to keep descending. Only between climb steps (before the gap
+// choice), and only from the planks themselves, never dragged across
+// the deck from far away.
+function beginCatwalkDescend() {
+  if (state.mission !== 3 || climbHolding || catwalkClimb) return false;
+  if (state.climbStep < 1 || state.climbStep > 2 || !catwalkTargets) return false;
+  if (!document.getElementById('dialogue').classList.contains('hidden')) return false;
+  const pp = getPlayerPos() || { x: camera.position.x, z: camera.position.z };
+  const hereZ = catwalkTargets[state.climbStep - 1];
+  if (Math.abs(pp.z - hereZ) > 1.5 || pp.x < 0.2) return false;
+  const toZ = state.climbStep === 1 ? (catwalkStartZ !== null ? catwalkStartZ : hereZ + 3) : catwalkTargets[state.climbStep - 2];
+  const dx = catwalkDesiredX(toZ) - pp.x, dz = toZ - pp.z;
+  const len = Math.hypot(dx, dz) || 1;
+  catwalkClimb = {
+    progress: 0, auto: false, dir: -1,
+    fromX: pp.x, fromZ: pp.z, fromY: catwalkGroundY || 0,
+    toZ, dirX: dx / len, dirZ: dz / len, rung: state.climbStep * 4
+  };
+  try { beginClimbCamera(); } catch (e) { /* camera is best effort */ }
+  toast('Climbing back down - keep holding S, the down arrow, or CLIMB DOWN. Release to rest.');
+  return true;
+}
+function finishCatwalkDescend() {
+  if (!catwalkClimb) return;
+  catwalkClimb.progress = 1;
+  const pos = catwalkPathPos(catwalkClimb);
+  camera.position.x = pos.x; camera.position.z = pos.z;
+  try { setPlayerPos(pos.x, pos.z); } catch (e) { /* ignore */ }
+  catwalkGroundY = pos.y;
+  catwalkClimb = null;
+  state.climbStep = Math.max(0, state.climbStep - 1);
+  try { endClimbCamera(); } catch (e) { /* ignore */ }
+  toast(state.climbStep === 0
+    ? 'Back on the deck. Press and hold the catwalk planks to climb again.'
+    : 'Down one step. Press and hold the planks to climb, hold S or CLIMB DOWN to keep descending.');
+}
 let catwalkGroundY = 0; // feet height: 0 on deck, 0.63 on the planks
 let catwalkBones = null;
 function catwalkDesiredX(z) {
@@ -7943,13 +8004,14 @@ function beginCatwalkClimb() {
   const pp = getPlayerPos() || { x: camera.position.x, z: camera.position.z };
   if (!catwalkTargets || state.climbStep === 0) {
     const startZ = pp.z;
+    catwalkStartZ = startZ;
     catwalkTargets = [1, 2, 3].map(i => startZ + (-1.2 - startZ) * i / 3);
   }
   const toZ = catwalkTargets[state.climbStep];
   const dx = catwalkDesiredX(toZ) - pp.x, dz = toZ - pp.z;
   const len = Math.hypot(dx, dz) || 1;
   catwalkClimb = {
-    progress: 0, auto: false,
+    progress: 0, auto: false, dir: 1,
     fromX: pp.x, fromZ: pp.z, fromY: catwalkGroundY || 0,
     toZ, dirX: dx / len, dirZ: dz / len, rung: state.climbStep * 4
   };
@@ -7958,12 +8020,16 @@ function beginCatwalkClimb() {
 function climbStep(startHeld) {
   if (state.climbStep >= 3) { gapChoice(); return; }
   if (climbHolding) return;
+  // Climbing up from a resting descent: drop the descent where he
+  // grips the planks and pull up from there.
+  if (catwalkClimb && catwalkClimb.dir < 0) { catwalkClimb = null; try { endClimbCamera(); } catch (e) { /* ignore */ } }
   climbHolding = true;
   beginCatwalkClimb();
+  try { beginClimbCamera(); } catch (e) { /* camera is best effort */ }
   try {
     const ok = runHoldQTE({
       label: 'CLIMB - HAND OVER HAND',
-      sub: 'Press and hold here - or keep holding the planks - to pull yourself up the catwalk. Release to rest, hold to climb.',
+      sub: 'Press and hold here - or keep holding the planks - to pull yourself up the catwalk. Release to rest, hold to climb. Between steps, hold S or CLIMB DOWN to climb back down.',
       holdMs: 2200, windowMs: 10000, startHeld: !!startHeld,
       onProgress: (progress) => {
         // Releasing rests him gripping the planks: the bar drains,
@@ -7985,6 +8051,7 @@ function climbStep(startHeld) {
             catwalkGroundY = pos.y;
             catwalkClimb = null;
           }
+          try { endClimbCamera(); } catch (e) { /* ignore */ }
           toast('You slip and rest on the planks - press and hold the catwalk planks, or hold SPACE, to climb again.');
         }
       }
@@ -8003,6 +8070,7 @@ function advanceClimb() {
     catwalkGroundY = pos.y;
     catwalkClimb = null;
   }
+  try { endClimbCamera(); } catch (e) { /* ignore */ }
   state.climbStep++;
   const lines = [
     'The wind hits the catwalk sideways. The whole bridge sways under your feet. Caleb grips the safety cable with both hands.',
@@ -8011,7 +8079,7 @@ function advanceClimb() {
   ];
   showDialogue([{ who: 'System', text: lines[state.climbStep - 1] }], () => {
     if (state.climbStep === 3) { setObjectives(OBJ3, 1); gapChoice(); }
-    else toast('Press and hold the catwalk planks to keep climbing.');
+    else toast('Press and hold the catwalk planks to keep climbing - or hold S, the down arrow, or CLIMB DOWN to climb back down.');
   });
 }
 function gapChoice() {
@@ -8742,18 +8810,45 @@ function animateFrame() {
   // (beginPlayerFrame already ran above, before the walk-up triggers,
   // so the camera is on the player and movement starts from his feet.)
   const sp = 0.05;
+  // Climb back down between steps: holding S, the down arrow, or the
+  // CLIMB DOWN button starts the descent; the frame loop below moves
+  // him plank by plank while held and rests him on release.
+  try { updateCatwalkDownBtn(); } catch (e) { /* button is best effort */ }
+  if (!catwalkClimb && (keys['s'] || keys['arrowdown'] || catwalkDownHeld)) {
+    try { beginCatwalkDescend(); } catch (e) { /* descend is best effort */ }
+  }
   if (catwalkClimb) {
     // The climb path owns the player while a hold runs: WASD cannot
     // pull him off the planks, and the camera follows the path, so
     // the climb is watched, not teleported. The auto fallback (no
-    // hold prompt could run) advances on frame time instead.
-    if (catwalkClimb.auto) catwalkClimb.progress = Math.min(1, catwalkClimb.progress + dt / 2.2);
-    const cpos = catwalkPathPos(catwalkClimb);
-    camera.position.x = cpos.x; camera.position.z = cpos.z;
-    catwalkGroundY = cpos.y;
-    try { setPlayerPos(cpos.x, cpos.z); } catch (e) { /* ignore */ }
-    if (catwalkClimb.auto && catwalkClimb.progress >= 1) { climbHolding = false; advanceClimb(); }
-  } else {
+    // hold prompt could run) advances on frame time instead. A
+    // descent advances only while S, the down arrow, or CLIMB DOWN
+    // is held; release rests him gripping the planks. Holding W or
+    // the up arrow abandons a resting descent where he grips.
+    if (catwalkClimb.dir < 0) {
+      if (keys['w'] || keys['arrowup']) {
+        catwalkClimb = null;
+        try { endClimbCamera(); } catch (e) { /* ignore */ }
+      } else {
+        if (keys['s'] || keys['arrowdown'] || catwalkDownHeld) {
+          catwalkClimb.progress = Math.min(1, catwalkClimb.progress + dt / 2.2);
+        }
+        const cpos = catwalkPathPos(catwalkClimb);
+        camera.position.x = cpos.x; camera.position.z = cpos.z;
+        catwalkGroundY = cpos.y;
+        try { setPlayerPos(cpos.x, cpos.z); } catch (e) { /* ignore */ }
+        if (catwalkClimb.progress >= 1) finishCatwalkDescend();
+      }
+    } else {
+      if (catwalkClimb.auto) catwalkClimb.progress = Math.min(1, catwalkClimb.progress + dt / 2.2);
+      const cpos = catwalkPathPos(catwalkClimb);
+      camera.position.x = cpos.x; camera.position.z = cpos.z;
+      catwalkGroundY = cpos.y;
+      try { setPlayerPos(cpos.x, cpos.z); } catch (e) { /* ignore */ }
+      if (catwalkClimb.auto && catwalkClimb.progress >= 1) { climbHolding = false; advanceClimb(); }
+    }
+  }
+  if (!catwalkClimb) {
     const mv = moveDelta(keys, state.yaw, sp);
     const resolved = resolveMove(camera.position.x, camera.position.z, mv.dx, mv.dz, act2Colliders());
     camera.position.x = resolved.x; camera.position.z = resolved.z;
@@ -8769,7 +8864,7 @@ function animateFrame() {
   // frame he is on foot, so it appears when he walks up to his car
   // and goes away when he walks off.
   try { updateGetInButton(); } catch (e) { /* button is best effort */ }
-  const moving = !!catwalkClimb || keys['w'] || keys['a'] || keys['s'] || keys['d'] || keys['arrowup'] || keys['arrowleft'] || keys['arrowdown'] || keys['arrowright'];
+  const moving = (catwalkClimb && (catwalkClimb.dir > 0 || keys['s'] || keys['arrowdown'] || catwalkDownHeld)) || keys['w'] || keys['a'] || keys['s'] || keys['d'] || keys['arrowup'] || keys['arrowleft'] || keys['arrowdown'] || keys['arrowright'];
   const strafing = ((keys['a'] || keys['arrowleft']) ? -1 : 0) + ((keys['d'] || keys['arrowright']) ? 1 : 0);
   camera.rotation.order = 'YXZ';
   const sway = document.getElementById('dialogue').classList.contains('hidden') ? 1 : 0.4;
@@ -8967,6 +9062,14 @@ function animateFrame() {
         const rig = getAvatar();
         if (rig) { rig.rotation.y = Math.atan2(catwalkClimb.dirX, catwalkClimb.dirZ); catwalkPose(catwalkClimb.rung); }
       } catch (e) { /* pose is best effort */ }
+      // Frame the climb side-on so his body, hands and feet on the
+      // planks are clearly visible through the whole climb, up or
+      // down, with no manual camera change. Dragging orbits around
+      // him (state.yaw is the orbit offset).
+      try {
+        const pp = getPlayerPos() || { x: camera.position.x, z: camera.position.z };
+        frameClimbCamera(camera, pp.x, catwalkGroundY, pp.z, state.yaw, 1);
+      } catch (e) { /* climb camera is best effort */ }
     }
   }
   updatePressureGauges(dt, t); // valve-room gauges: needles ease to the live pressure, sight-glass water flows
