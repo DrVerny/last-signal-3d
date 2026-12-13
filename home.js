@@ -1038,28 +1038,45 @@ let plDriveKeys = {};
 // forward, never backward. BRAKE stops the car and holds it stopped;
 // reversing takes a fresh brake press from a standstill, so holding
 // BRAKE through a stop can never roll the car backward on its own.
-let plDriveGear = { brakeDown: false, reversing: false, stopped: false };
+let plDriveGear = { brakeDown: false, reversing: false, stopped: false, pressAtStop: false, brakeHold: 0 };
+let plDriveGasPulseUntil = 0;
 function plDriveSpeedStep(speed, gas, brake, dt, maxF, maxR, creep) {
   if (gas) {
     plDriveGear.reversing = false;
     plDriveGear.stopped = false;
-    if (brake) plDriveGear.brakeDown = true;
+    plDriveGear.brakeDown = !!brake;
+    plDriveGear.pressAtStop = false; plDriveGear.brakeHold = 0;
     return Math.min(maxF, Math.max(0, speed) + 6 * dt);
   }
   if (brake) {
-    const freshPress = !plDriveGear.brakeDown;
-    plDriveGear.brakeDown = true;
-    if (speed > 0) { plDriveGear.reversing = false; const next = Math.max(0, speed - 10 * dt); if (next === 0) plDriveGear.stopped = true; return next; }
-    if (plDriveGear.reversing || freshPress) {
+    if (speed > 0) {
+      plDriveGear.reversing = false;
+      const next = Math.max(0, speed - 10 * dt);
+      if (next === 0) plDriveGear.stopped = true;
+      plDriveGear.brakeDown = true; plDriveGear.pressAtStop = false; plDriveGear.brakeHold = 0;
+      return next;
+    }
+    if (speed < 0 || plDriveGear.reversing) {
       plDriveGear.reversing = true;
       plDriveGear.stopped = false;
+      plDriveGear.brakeDown = true;
       return Math.max(-maxR, speed - 6 * dt);
+    }
+    // Same rule as the road drive: a short BRAKE click at a
+    // standstill is just a brake, never reverse gear. Holding
+    // BRAKE at a stop for a beat selects reverse deliberately.
+    if (!plDriveGear.brakeDown) { plDriveGear.brakeDown = true; plDriveGear.brakeHold = 0; plDriveGear.pressAtStop = true; }
+    if (plDriveGear.pressAtStop) plDriveGear.brakeHold = (plDriveGear.brakeHold || 0) + dt;
+    if (plDriveGear.pressAtStop && plDriveGear.brakeHold >= 0.35) {
+      plDriveGear.reversing = true;
+      plDriveGear.stopped = false;
+      return Math.max(-maxR, -6 * dt);
     }
     plDriveGear.stopped = true;
     return 0;
   }
   plDriveGear.brakeDown = false;
-  plDriveGear.reversing = false;
+  plDriveGear.pressAtStop = false; plDriveGear.brakeHold = 0;
   if (speed < 0) { const next = Math.min(0, speed + 4 * dt); if (next === 0) plDriveGear.stopped = true; return next; }
   if (plDriveGear.stopped) return 0; // braked to a stop: stay stopped until GAS or a fresh brake press
   if (speed > creep) return Math.max(creep, speed - 4 * dt);
@@ -1200,6 +1217,15 @@ function buildPrologueDriveScene() {
 }
 // On-screen drive controls: GAS and BRAKE pedals (hold), a View button
 // and a Skip button, in the same spots as the act2 travel drive.
+function updatePlDriveGearIndicator() {
+  try {
+    const el = document.getElementById('plDriveGearIndicator');
+    if (!el) return;
+    const label = (plDriveSpeed < -0.05 || (plDriveGear.reversing && plDriveSpeed <= 0.05)) ? 'R' : (plDriveSpeed > 0.05 ? 'D' : 'N');
+    if (el.textContent !== label) el.textContent = label;
+    el.style.background = label === 'R' ? '#8a2a2a' : (label === 'D' ? '#2e7a4a' : '#3a4046');
+  } catch (e) { /* indicator is best effort */ }
+}
 function showPlDriveControls() {
   if (!plDriveControlsEl) {
     plDriveControlsEl = document.createElement('div');
@@ -1210,6 +1236,7 @@ function showPlDriveControls() {
       + '<button id="plDriveBrakeBtn" type="button" style="position:absolute;right:132px;bottom:180px;width:80px;height:80px;border-radius:50%;background:#8a2a2a;color:#fff;font-size:14px;font-weight:bold;border:3px solid #b04a4a;pointer-events:auto;touch-action:none;">BRAKE</button>'
       + '<button id="plDriveViewBtn" type="button" style="position:absolute;right:18px;top:120px;padding:10px 14px;font-size:14px;font-weight:bold;background:#22303a;color:#e8eef2;border:1px solid #3a4a58;border-radius:8px;pointer-events:auto;">View: 3rd person (C)</button>'
       + '<button id="plDriveHornBtn" type="button" style="position:absolute;right:18px;top:176px;padding:10px 14px;font-size:14px;font-weight:bold;background:#22303a;color:#e8eef2;border:1px solid #3a4a58;border-radius:8px;pointer-events:auto;">Horn (H)</button>'
+      + '<div id="plDriveGearIndicator" style="position:absolute;right:132px;bottom:282px;width:64px;height:64px;border-radius:12px;background:#3a4046;color:#fff;font-size:34px;font-weight:bold;border:3px solid #e8eef2;display:flex;align-items:center;justify-content:center;pointer-events:none;">N</div>'
       + '<button id="plDriveSkipBtn" type="button" style="position:absolute;right:18px;top:64px;padding:10px 14px;font-size:14px;background:#22303a;color:#e8eef2;border:1px solid #3a4a58;border-radius:8px;pointer-events:auto;">Skip drive</button>';
     document.body.appendChild(plDriveControlsEl);
     const hold = (el, on, off) => {
@@ -1218,13 +1245,13 @@ function showPlDriveControls() {
       el.addEventListener('pointerleave', () => off());
       el.addEventListener('pointercancel', () => off());
     };
-    hold(document.getElementById('plDriveGasBtn'), () => { plDrivePedalGas = true; plDrivePedalBrake = false; }, () => { plDrivePedalGas = false; });
-    hold(document.getElementById('plDriveBrakeBtn'), () => { plDrivePedalBrake = true; plDrivePedalGas = false; }, () => { plDrivePedalBrake = false; });
+    hold(document.getElementById('plDriveGasBtn'), () => { plDrivePedalGas = true; plDrivePedalBrake = false; plDriveGasPulseUntil = performance.now() + 700; }, () => { plDrivePedalGas = false; });
+    hold(document.getElementById('plDriveBrakeBtn'), () => { plDrivePedalBrake = true; plDrivePedalGas = false; plDriveGasPulseUntil = 0; }, () => { plDrivePedalBrake = false; });
     // A release the button never sees (window loses focus, pointer
     // released off the button) must not leave a pedal stuck down.
     if (!window.__lsPlDriveClearWired) {
       window.__lsPlDriveClearWired = true;
-      const clearPedals = () => { plDrivePedalGas = false; plDrivePedalBrake = false; };
+      const clearPedals = () => { plDrivePedalGas = false; plDrivePedalBrake = false; plDriveGasPulseUntil = 0; };
       window.addEventListener('pointerup', clearPedals);
       window.addEventListener('pointercancel', clearPedals);
       document.addEventListener('visibilitychange', () => { if (document.hidden) { clearPedals(); plDriveKeys = {}; } });
@@ -1259,7 +1286,7 @@ function updatePlDriveBanner() {
   if (left === plDriveLastMilesShown) return;
   plDriveLastMilesShown = left;
   const carName = (plDriveCar && plDriveCar.userData && plDriveCar.userData.carName) || 'City Sedan';
-  showPlDriveBanner('Driving your ' + carName + ' to Train Terminal - ' + left + ' miles to go. Hold W to drive, S to brake or reverse, A/D to steer, C to switch view, H to honk, Esc or Skip to arrive.');
+  showPlDriveBanner('Driving your ' + carName + ' to Train Terminal - ' + left + ' miles to go. Hold GAS (or W) to drive forward, A/D or the arrow keys to steer, BRAKE (or S) to brake, hold BRAKE at a stop to reverse. Gear shows by the pedals: D forward, N stopped, R reverse. C to switch view, H to honk, Esc or Skip to arrive.');
 }
 // Cycle the driving camera through first, second (close) and third
 // (wide) view, the same shared cycle as on foot.
@@ -1287,7 +1314,8 @@ function startPrologueDrive() {
   plDriveSpeed = PL_DRIVE_CREEP_SPEED; homeYaw = 0; homePitch = 0; try { setThirdPerson(true); } catch (e) { /* camera state is best effort */ } plDriveView = getDriveCameraView();
   plDriveKeys = {};
   plDrivePedalGas = false; plDrivePedalBrake = false;
-  plDriveGear = { brakeDown: false, reversing: false, stopped: false };
+  plDriveGear = { brakeDown: false, reversing: false, stopped: false, pressAtStop: false, brakeHold: 0 };
+  plDriveGasPulseUntil = 0;
   // Drive keys are caught in the capture phase and stopped, so a C
   // press switches the drive view without also flipping the room
   // camera to first-person, and Escape arrives without reaching the
@@ -1359,10 +1387,11 @@ function endPrologueDrive() {
 function updatePrologueDrive(dt, t) {
   if (!plDriveActive) return;
   plDriveT += dt;
-  const gas = plDriveKeys['w'] || plDriveKeys['arrowup'] || plDrivePedalGas;
+  const gas = plDriveKeys['w'] || plDriveKeys['arrowup'] || plDrivePedalGas || performance.now() < plDriveGasPulseUntil;
   const brake = plDriveKeys['s'] || plDriveKeys['arrowdown'] || plDrivePedalBrake;
   const steer = ((plDriveKeys['d'] || plDriveKeys['arrowright']) ? 1 : 0) - ((plDriveKeys['a'] || plDriveKeys['arrowleft']) ? 1 : 0);
   plDriveSpeed = plDriveSpeedStep(plDriveSpeed, gas, brake, dt, PL_DRIVE_MAX_SPEED, PL_DRIVE_REVERSE_MAX, PL_DRIVE_CREEP_SPEED);
+  updatePlDriveGearIndicator();
   // Steering: slide the car across the road, clamped to the driving
   // area so it stays on the asphalt. The car keeps its lane (x +2.2)
   // when nobody steers. The clamp is also the parked-car guard: the
@@ -1378,7 +1407,7 @@ function updatePrologueDrive(dt, t) {
     plDriveCar.position.z = Math.min(10, Math.max(15 - PL_DRIVE_ROAD_LEN + 10, plDriveCar.position.z - plDriveSpeed * dt));
     plDriveCar.position.x = plDriveCarX;
     // Nose tips toward the steering direction, so the steer reads.
-    plDriveCar.rotation.y = Math.PI - steer * 0.12;
+    plDriveCar.rotation.set(0, Math.PI - steer * 0.12, 0);
     positionDriveCamera(homeCamera, plDriveCar, plDriveView, homeYaw, homePitch);
   } else if (homeCamera) {
     homeCamera.position.z -= plDriveSpeed * dt;
