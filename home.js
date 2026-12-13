@@ -3112,44 +3112,179 @@ function showTerminalGetOutButton() {
 }
 function hideTerminalGetOutButton() { if (terminalGetOutBtnEl) terminalGetOutBtnEl.style.display = 'none'; }
 // A real driver's door on the parked car at the terminal front: same
-// shape as the act's car door (panel, glass, chrome handle, hinged at
-// the front edge on the driver's side), sized from the car's own box.
+// fitted door as the act's car door, built from the car's own parts
+// so it sits flush in the bodywork, hinged at the front edge.
 function buildTerminalCarDoor(car) {
-  // One door per car: remove any hinge from an earlier seating first,
-  // so an old door can never be left hanging open beside the new one.
-  for (const child of [...car.children]) if (child.name === 'terminalCarDoorHinge') car.remove(child);
+  // One door per car: an earlier seat on this same car left its hinge
+  // behind, and a second door built beside it (sized from a bounding
+  // box that included the old, possibly open, door) could sit ajar
+  // or floating off the body. Remove the old hinges first.
+  for (const c of [...(car.children || [])]) {
+    if (c && c.name === 'terminalCarDoorHinge') { try { car.remove(c); } catch (e) { /* ignore */ } }
+  }
   if (terminalDoorSwing && terminalDoorSwing.group && terminalDoorSwing.group.parent === car) terminalDoorSwing = null;
-  const savedPos = car.position.clone(), savedRotY = car.rotation.y;
-  car.position.set(0, 0, 0); car.rotation.y = 0; car.updateMatrixWorld(true);
-  const box = new THREE.Box3().setFromObject(car);
-  car.position.copy(savedPos); car.rotation.y = savedRotY; car.updateMatrixWorld(true);
-  const seatZ = (car.userData && car.userData.headPos) ? car.userData.headPos.z : 0.35;
-  let paint = 0x9aa5ad;
-  try { const def = getEquippedCarDef(); if (def && def.color) paint = new THREE.Color(def.color).getHex(); } catch (e) { /* default paint */ }
-  const doorX = box.min.x - 0.01;
-  const hingeZ = seatZ + 0.55;
-  const doorLen = 1.1;
-  const doorBottom = 0.32;
-  const doorTop = Math.min(1.25, box.max.y - 0.08);
-  const doorH = Math.max(0.6, doorTop - doorBottom);
-  const doorMidY = (doorTop + doorBottom) / 2;
+  // The door is part of the car, not a panel added on top of it (user
+  // 2026-12-13: "you added a door that doesn't fit with the car").
+  // The old door was sized from the whole-car bounding box, mirrors
+  // included, so it floated about 16 cm proud of the body side with
+  // its own dark glass strip and a second handle. This door is built
+  // from the car's own parts instead: the painted door outline the
+  // car already wears gives the door's edges and the flush body-side
+  // plane, the roof gives the exact paint material, and the cabin
+  // side glass gives the glass plane, height and material. The
+  // static outline, handle and chrome strip segment on the driver's
+  // side are replaced by the real door, so closed it sits flush in
+  // the bodywork and open it leaves a real opening.
+  const kids = [...(car.children || [])];
+  const params = m => (m && m.geometry && m.geometry.parameters) || {};
+  const outlines = kids.filter(c => c.name === 'carDoorOutline' && c.position.x < 0);
+  const vertEdges = outlines.filter(c => (params(c).depth || 1) < 0.05);
+  const sideGlass = kids.find(c => c.name === 'carGlass' && c.position.x < 0 && (params(c).width || 1) < 0.05);
+  const roof = kids.find(c => c.name === 'carRoof');
+  const pillars = kids.filter(c => c.name === 'carPillar' && c.position.x < 0);
+  const aPillar = pillars.length ? pillars.reduce((a, b) => (b.position.z > a.position.z ? b : a)) : null;
+  const strip = kids.find(c => !c.name && c.position.x < 0 && Math.abs((params(c).height || 0) - 0.05) < 0.01 && (params(c).depth || 0) > 2);
+  let frontZ = 0.76, rearZ = -0.34, flushX = 0.94;
+  if (vertEdges.length >= 2) {
+    const zs = vertEdges.map(c => c.position.z);
+    frontZ = Math.max(...zs); rearZ = Math.min(...zs);
+    flushX = Math.abs(vertEdges[0].position.x) + 0.002;
+  } else if (car.children[0] && car.children[0].isGroup) {
+    // The real M4 model car has no painted outline to measure: take
+    // the body side from the model itself, mirrors excluded (they
+    // are added outside the model group).
+    try {
+      const mb = new THREE.Box3().setFromObject(car.children[0]);
+      flushX = Math.max(0.8, Math.abs(mb.min.x) - 0.02);
+    } catch (e) { /* keep the default plane */ }
+  }
+  const glassX = sideGlass ? Math.abs(sideGlass.position.x) : flushX - 0.15;
+  const glassH = sideGlass ? params(sideGlass).height : 0.44;
+  const glassTop = sideGlass ? sideGlass.position.y + glassH / 2 : 1.33;
+  const glassBottom = sideGlass ? sideGlass.position.y - glassH / 2 : 0.89;
+  const beltY = glassBottom - 0.01;
+  const doorLen = frontZ - rearZ;
+  const bottomY = 0.36;
+  // Exact paint and glass from the car itself, so the door matches
+  // the body in colour, gloss and tint in every light.
+  let paintMat = null;
+  if (roof && roof.material && roof.material.clone) paintMat = roof.material.clone();
+  if (!paintMat && aPillar && aPillar.material && aPillar.material.clone) paintMat = aPillar.material.clone();
+  if (!paintMat) {
+    // Model car: the paint is the clearcoat physical material on the
+    // body meshes.
+    car.traverse(o => {
+      if (!paintMat && o.isMesh && o.material && o.material.isMeshPhysicalMaterial && o.material.clearcoat > 0) paintMat = o.material.clone();
+    });
+  }
+  if (!paintMat) {
+    let paint = 0x9aa5ad;
+    try { const def = getEquippedCarDef(); if (def && def.color) paint = new THREE.Color(def.color).getHex(); } catch (e) { /* default paint */ }
+    paintMat = new THREE.MeshPhysicalMaterial({ color: paint, metalness: 0.65, roughness: 0.28, clearcoat: 1, clearcoatRoughness: 0.12 });
+  }
+  const glassMat = (sideGlass && sideGlass.material && sideGlass.material.clone)
+    ? sideGlass.material.clone()
+    : new THREE.MeshStandardMaterial({ color: 0x8fb8cc, roughness: 0.08, metalness: 0.1, transparent: true, opacity: 0.3, depthWrite: false, side: THREE.DoubleSide });
+  const chromeMat = new THREE.MeshStandardMaterial({ color: 0xc8ccd0, roughness: 0.25, metalness: 0.9 });
+  const seamMat = new THREE.MeshStandardMaterial({ color: 0x22262b, roughness: 0.7, metalness: 0.2 });
+  const trimMat = new THREE.MeshStandardMaterial({ color: 0x2e3947, roughness: 0.88, metalness: 0.05 });
+  // Replace the static driver's-side dressing with the real door,
+  // once per car: hide the painted outline and handle, split the
+  // side glass so the front segment belongs to the door and the
+  // rear segment stays, split the chrome strip around the door,
+  // and move the B pillars to the door's rear edge, where a real
+  // B pillar stands (they sat mid-door).
+  if (!car.userData.doorFitted) {
+    car.userData.doorFitted = true;
+    for (const c of kids) {
+      if (c.position.x < 0 && (c.name === 'carDoorOutline' || c.name === 'carDoorHandle')) c.visible = false;
+      if (c.name === 'carPillar' && Math.abs(c.position.z) < 0.2) c.position.z = rearZ;
+    }
+    if (sideGlass) {
+      const p = params(sideGlass);
+      const rearGlassZ = sideGlass.position.z - p.depth / 2;
+      const splitZ = rearZ - 0.04;
+      const rearLen = Math.max(0.1, splitZ - rearGlassZ);
+      sideGlass.scale.z = rearLen / p.depth;
+      sideGlass.position.z = rearGlassZ + rearLen / 2;
+    }
+    if (strip) {
+      const p = params(strip);
+      const stripFront = strip.position.z + p.depth / 2;
+      const stripRear = strip.position.z - p.depth / 2;
+      strip.visible = false;
+      for (const [z0, z1] of [[stripRear, rearZ - 0.01], [frontZ + 0.01, stripFront]]) {
+        if (z1 - z0 < 0.05) continue;
+        const seg = new THREE.Mesh(new THREE.BoxGeometry(p.width, p.height, z1 - z0), strip.material);
+        seg.name = 'carDoorStripSeg';
+        seg.position.set(strip.position.x, strip.position.y, (z0 + z1) / 2);
+        car.add(seg);
+      }
+    }
+  }
   const hinge = new THREE.Group();
-  hinge.position.set(doorX, 0, hingeZ);
+  hinge.position.set(0, 0, frontZ);
   hinge.name = 'terminalCarDoorHinge';
-  const panel = new THREE.Mesh(new THREE.BoxGeometry(0.05, doorH, doorLen), new THREE.MeshStandardMaterial({ color: paint, roughness: 0.5, metalness: 0.4 }));
-  panel.position.set(0, doorMidY, -doorLen / 2);
-  panel.castShadow = true;
-  panel.name = 'terminalCarDoor'; panel.userData.homeAction = 'terminalCarDoor'; homeTargets.push(panel);
-  hinge.add(panel);
-  const win = new THREE.Mesh(new THREE.BoxGeometry(0.02, doorH * 0.32, doorLen * 0.78), new THREE.MeshStandardMaterial({ color: 0x10181f, roughness: 0.15, metalness: 0.7, transparent: true, opacity: 0.55 }));
-  win.position.set(-0.03, doorTop - doorH * 0.2, -doorLen / 2);
-  hinge.add(win);
-  const handle = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.05, 0.22), new THREE.MeshStandardMaterial({ color: 0xc8ccd0, roughness: 0.25, metalness: 0.9 }));
-  handle.position.set(-0.045, 1.0, -doorLen + 0.15);
-  hinge.add(handle);
+  const add = (w, h, d, x, y, z, mat, name, rx) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    m.position.set(x, y, z - frontZ);
+    if (rx) m.rotation.x = rx;
+    m.castShadow = true;
+    if (name) m.name = name;
+    hinge.add(m);
+    return m;
+  };
+  // Lower door panel: outer face flush with the body side, thickness
+  // mostly inside the body, top at the beltline under the glass.
+  const panel = add(0.04, beltY - bottomY, doorLen, -(flushX - 0.02), (beltY + bottomY) / 2, (frontZ + rearZ) / 2, paintMat, 'terminalCarDoor');
+  panel.userData.clickable = true;
+  panel.userData.homeAction = 'terminalCarDoor'; homeTargets.push(panel);
+  // Shoulder ledge from the panel top in to the window frame, so the
+  // door top steps in to the glass plane like a real door.
+  add(flushX - glassX + 0.02, 0.03, doorLen - 0.03, -(flushX + glassX) / 2, beltY + 0.012, (frontZ + rearZ) / 2, paintMat, 'carDoorShoulder');
+  // Window frame in body colour: rear post over the B pillar, top
+  // rail under the roof rail, slanted front post following the
+  // A pillar slope.
+  const frameH = glassTop - beltY;
+  add(0.05, frameH + 0.04, 0.07, -glassX, beltY + frameH / 2, rearZ + 0.035, paintMat, 'carDoorFrame');
+  add(0.12, 0.05, doorLen - 0.24, -(glassX - 0.03), glassTop + 0.02, (frontZ + rearZ) / 2 - 0.06, paintMat, 'carDoorFrame');
+  const postLen = frameH + 0.1;
+  const post = add(0.05, postLen, 0.07, -glassX, beltY + frameH / 2, frontZ - 0.14, paintMat, 'carDoorFrame', -0.42);
+  post.castShadow = true;
+  // Door glass in the cabin glass plane, top edge sheared back to
+  // follow the slanted front post.
+  const glassGeo = new THREE.BoxGeometry(0.03, frameH - 0.03, doorLen - 0.2);
+  const gp = glassGeo.attributes.position;
+  for (let i = 0; i < gp.count; i++) {
+    const y = gp.getY(i);
+    if (gp.getZ(i) > 0) gp.setZ(i, gp.getZ(i) - (y + (frameH - 0.03) / 2) * 0.36);
+  }
+  glassGeo.computeVertexNormals();
+  const doorGlass = new THREE.Mesh(glassGeo, glassMat);
+  doorGlass.name = 'carDoorGlass';
+  doorGlass.position.set(-(glassX + 0.001), beltY + frameH / 2, (frontZ + rearZ) / 2 - frontZ);
+  hinge.add(doorGlass);
+  // Panel seam lines on the flush outer face, so the closed door
+  // reads as a door in the bodywork, not a blank side.
+  add(0.006, beltY - bottomY - 0.02, 0.014, -(flushX + 0.001), (beltY + bottomY) / 2, frontZ - 0.008, seamMat, 'carDoorSeam');
+  add(0.006, beltY - bottomY - 0.02, 0.014, -(flushX + 0.001), (beltY + bottomY) / 2, rearZ + 0.008, seamMat, 'carDoorSeam');
+  add(0.006, 0.014, doorLen - 0.02, -(flushX + 0.001), bottomY + 0.01, (frontZ + rearZ) / 2, seamMat, 'carDoorSeam');
+  // Chrome strip segment on the door, level with the body strip, so
+  // the strip runs unbroken along the closed car.
+  if (strip) add(0.02, 0.05, doorLen - 0.02, -(flushX + 0.004), strip.position.y, (frontZ + rearZ) / 2, strip.material, 'carDoorStrip');
+  // Handle at hand height just under the beltline, near the rear
+  // edge, sitting on the flush face.
+  const handle = add(0.035, 0.045, 0.2, -(flushX + 0.012), beltY - 0.13, rearZ + 0.18, chromeMat, 'carDoorHandleMoving');
+  handle.userData.clickable = true;
+  // Inner trim panel and pull, seen when the door is open.
+  add(0.015, beltY - bottomY - 0.1, doorLen - 0.12, -(flushX - 0.048), (beltY + bottomY) / 2, (frontZ + rearZ) / 2, trimMat, 'carDoorTrim');
+  add(0.03, 0.04, 0.18, -(flushX - 0.07), beltY - 0.16, rearZ + 0.2, chromeMat, 'carDoorInnerHandle');
+  // Generous invisible hit box around the whole door, so a tap on the
+  // door (or just beside it) opens it instead of missing.
   const hit = new THREE.Mesh(new THREE.BoxGeometry(0.6, 1.7, doorLen + 0.4), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }));
-  hit.position.set(0, 0.95, -doorLen / 2);
-  hit.name = 'terminalCarDoor'; hit.userData.homeAction = 'terminalCarDoor'; homeTargets.push(hit);
+  hit.position.set(-flushX, 0.95, (frontZ + rearZ) / 2 - frontZ);
+  hit.name = 'terminalCarDoor'; hit.userData.clickable = true;
+  hit.userData.homeAction = 'terminalCarDoor'; homeTargets.push(hit);
   hinge.add(hit);
   car.add(hinge);
   return hinge;
