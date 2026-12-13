@@ -2115,24 +2115,24 @@ export function buildCar(colorHex, opts) {
   if (frontKind === 'kidney') {
     for (const sx of [-1, 1]) {
       const ring = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.022, 8, 20), chromeMat);
-      ring.position.set(sx * 0.58, dims.bodyY + 0.12, L / 2 + 0.02); g.add(ring);
+      ring.position.set(sx * 0.58, dims.bodyY + 0.12, L / 2 + 0.08); g.add(ring);
       const eye = new THREE.Mesh(new THREE.CircleGeometry(0.095, 20), lightMat);
-      eye.position.set(sx * 0.58, dims.bodyY + 0.12, L / 2 + 0.02); g.add(eye);
+      eye.position.set(sx * 0.58, dims.bodyY + 0.12, L / 2 + 0.08); g.add(eye);
       const frame = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.3, 0.04), chromeMat);
-      frame.position.set(sx * 0.14, dims.bodyY + 0.04, L / 2 + 0.01); g.add(frame);
+      frame.position.set(sx * 0.14, dims.bodyY + 0.04, L / 2 + 0.07); g.add(frame);
       const kidney = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.24, 0.05), trimMat);
-      kidney.position.set(sx * 0.14, dims.bodyY + 0.04, L / 2 + 0.02); g.add(kidney);
+      kidney.position.set(sx * 0.14, dims.bodyY + 0.04, L / 2 + 0.08); g.add(kidney);
       const intake = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.12, 0.05), trimMat);
-      intake.position.set(sx * W * 0.36, dims.bodyY - dims.bodyH / 2 + 0.12, L / 2 + 0.01); g.add(intake);
+      intake.position.set(sx * W * 0.36, dims.bodyY - dims.bodyH / 2 + 0.12, L / 2 + 0.07); g.add(intake);
     }
   } else if (frontKind === 'sharp') {
     for (const sx of [-1, 1]) {
       const bar = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.07, 0.05), lightMat);
-      bar.position.set(sx * 0.58, dims.bodyY + 0.16, L / 2 + 0.02); g.add(bar);
+      bar.position.set(sx * 0.58, dims.bodyY + 0.16, L / 2 + 0.08); g.add(bar);
       const chev = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.3, 0.05), trimMat);
-      chev.position.set(sx * 0.3, dims.bodyY + 0.0, L / 2 + 0.02); chev.rotation.z = -sx * 0.3; g.add(chev);
+      chev.position.set(sx * 0.3, dims.bodyY + 0.0, L / 2 + 0.08); chev.rotation.z = -sx * 0.3; g.add(chev);
       const intake = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.1, 0.05), trimMat);
-      intake.position.set(sx * W * 0.36, dims.bodyY - dims.bodyH / 2 + 0.12, L / 2 + 0.01); g.add(intake);
+      intake.position.set(sx * W * 0.36, dims.bodyY - dims.bodyH / 2 + 0.12, L / 2 + 0.07); g.add(intake);
     }
   } else {
     // The bus is wider, so its headlights are wider and set further
@@ -2141,34 +2141,44 @@ export function buildCar(colorHex, opts) {
     const hlX = type === 'bus' ? W * 0.38 : W * 0.32;
     for (const sx of [-1, 1]) {
       const hl = new THREE.Mesh(new THREE.BoxGeometry(hlW, 0.14, 0.06), lightMat);
-      hl.position.set(sx * hlX, dims.bodyY + 0.12, L / 2 + 0.01);
+      hl.position.set(sx * hlX, dims.bodyY + 0.12, L / 2 + 0.07); hl.name = 'carHeadlight';
       if (type === 'm4') hl.rotation.y = -sx * 0.28;
       g.add(hl);
     }
     if (type === 'm4') {
       for (const sx of [-1, 1]) {
         const frame = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.3, 0.04), chromeMat);
-        frame.position.set(sx * 0.14, dims.bodyY + 0.04, L / 2 + 0.01); g.add(frame);
+        frame.position.set(sx * 0.14, dims.bodyY + 0.04, L / 2 + 0.07); g.add(frame);
         const kidney = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.24, 0.05), trimMat);
-        kidney.position.set(sx * 0.14, dims.bodyY + 0.04, L / 2 + 0.02); g.add(kidney);
+        kidney.position.set(sx * 0.14, dims.bodyY + 0.04, L / 2 + 0.08); g.add(kidney);
         const intake = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.12, 0.05), trimMat);
-        intake.position.set(sx * W * 0.36, dims.bodyY - dims.bodyH / 2 + 0.12, L / 2 + 0.01); g.add(intake);
+        intake.position.set(sx * W * 0.36, dims.bodyY - dims.bodyH / 2 + 0.12, L / 2 + 0.07); g.add(intake);
       }
     } else {
       const grille = new THREE.Mesh(new THREE.BoxGeometry(W * 0.5, 0.16, 0.05), trimMat);
-      grille.position.set(0, dims.bodyY + 0.02, L / 2 + 0.01); g.add(grille);
+      grille.position.set(0, dims.bodyY + 0.02, L / 2 + 0.07); g.add(grille);
     }
   }
   // Front bumper and rear bumper.
   const bumpF = new THREE.Mesh(new THREE.BoxGeometry(W * 0.98, 0.18, 0.1), trimMat);
-  bumpF.position.set(0, dims.bodyY - dims.bodyH / 2 + 0.08, L / 2 + 0.02); g.add(bumpF);
+  bumpF.position.set(0, dims.bodyY - dims.bodyH / 2 + 0.08, L / 2 + 0.06); g.add(bumpF);
   const bumpR = new THREE.Mesh(new THREE.BoxGeometry(W * 0.98, 0.18, 0.1), trimMat);
-  bumpR.position.set(0, dims.bodyY - dims.bodyH / 2 + 0.08, -L / 2 - 0.02); g.add(bumpR);
+  bumpR.position.set(0, dims.bodyY - dims.bodyH / 2 + 0.08, -L / 2 - 0.06); g.add(bumpR);
   // Taillights: two red lenses at the rear.
   const tailMat = new THREE.MeshBasicMaterial({ color: 0xd81f2a });
   for (const sx of [-1, 1]) {
-    const tl = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.12, 0.06), tailMat);
-    tl.position.set(sx * W * 0.32, dims.bodyY + 0.12, -L / 2 - 0.01); g.add(tl);
+    const tl = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.16, 0.06), tailMat);
+    tl.name = 'carTaillight';
+    tl.position.set(sx * W * 0.32, dims.bodyY + 0.14, -L / 2 - 0.09); g.add(tl);
+  }
+  // A rear deck lip, so the back of the car reads as the back at a
+  // glance from the chase camera, never as a second hood.
+  if (type === 'sedan' || type === 'taxi' || type === 'hatchback' || type === 'coupe') {
+    const lip = new THREE.Mesh(new THREE.BoxGeometry(W * 0.86, 0.05, 0.2), bodyMat);
+    lip.name = 'carRearLip';
+    lip.position.set(0, dims.bodyY + dims.bodyH / 2 + 0.03, -L / 2 + 0.1);
+    lip.rotation.x = 0.1;
+    g.add(lip);
   }
   // M4 details: side skirts, a rear spoiler lip, and quad exhaust tips.
   if (type === 'm4') {
