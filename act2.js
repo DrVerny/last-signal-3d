@@ -792,7 +792,27 @@ function hideGetOutButton() { if (getOutBtnEl) getOutBtnEl.style.display = 'none
 // driver's seat (headPos), so it fits the sedan, the coupe, the X5 and
 // the real M4 model alike. Returns the hinge group, the panel and a
 // generous invisible hit box around the door for easy tapping.
+// Shut every driver door hinge on a car and cancel any swing on it.
+// Driving always starts and stays with the door fully closed: a swing
+// left over from an earlier get-out (the travel and lot-entry frame
+// branches never advanced it, so it could freeze open) must never
+// hang open on the road.
+function closeCarDoors(car) {
+  if (!car) return;
+  for (const c of [...(car.children || [])]) {
+    if (c && c.name === 'carDoorHinge') { try { c.rotation.y = 0; } catch (e) { /* ignore */ } }
+  }
+  if (doorSwing && doorSwing.group && doorSwing.group.parent === car) doorSwing = null;
+}
 function buildCarDoor(car) {
+  // One door per car: an earlier seat on this same car left its hinge
+  // behind, and a second door built beside it (sized from a bounding
+  // box that included the old, possibly open, door) could sit ajar
+  // or floating off the body. Remove the old hinges first.
+  for (const c of [...(car.children || [])]) {
+    if (c && c.name === 'carDoorHinge') { try { car.remove(c); } catch (e) { /* ignore */ } }
+  }
+  if (doorSwing && doorSwing.group && doorSwing.group.parent === car) doorSwing = null;
   // Local bounding box: reset the transform, measure, restore. The car
   // is positioned and rotated by parkPlayerCar before this runs.
   const savedPos = car.position.clone(), savedRotY = car.rotation.y;
@@ -850,10 +870,7 @@ function seatPlayerInParkedCar(car, getOutPos, onGetOut, opts) {
   // be shut before he sits down again: snap it closed, so no old door
   // is left hanging open beside the new closed one. A swing on another
   // car is left alone; it finishes closing on its own.
-  if (doorSwing && doorSwing.group && doorSwing.group.parent === car) {
-    try { doorSwing.group.rotation.y = 0; } catch (e) { /* ignore */ }
-    doorSwing = null;
-  }
+  closeCarDoors(car);
   const door = buildCarDoor(car);
   const driver = getAvatar();
   try { if (driver.parent) driver.parent.remove(driver); } catch (e) { /* ignore */ }
@@ -4116,6 +4133,7 @@ let travelMilesPerMetre = 0; // miles covered per metre driven forward on this l
 // green bike lane each side, parked cars at the curbs and sidewalks
 // beyond them, like the wide road in the reference video.
 let driveSpeed = 0, driveView = 'chase';
+let driveGear = { brakeDown: false, reversing: false }; // see driveSpeedStep
 const DRIVE_LANE_X = 4.5; // right lane, the player's direction of travel
 const DRIVE_ROAD_HALF = 7.5; // half the road width: the road runs x -7.5 to 7.5
 const DRIVE_REVERSE_MAX = 4, DRIVE_STEER_SPEED = 2.5, DRIVE_STEER_MAX = 5.7; // parked row at x 7.6: car edge 6.53 stays clear
@@ -5288,7 +5306,11 @@ function buildTravelScene() {
     // Indicator lamps and signal state: a travel car signals before
     // it changes lanes and honks when the player is in its way.
     addCarIndicators(car);
-    travelCars.push({ group: car, speed: oncoming ? 14 : -4, oncoming, baseX: oncoming ? (i % 4 === 0 ? -1.5 : -4.5) : (i % 4 === 1 ? 1.5 : 4.5), signal: null, phase: null, phaseUntil: 0, driftFrom: 0, driftTo: 0, nextSignal: 2 + Math.random() * 4, honkAt: 0 });
+    // Real half extents by type: the old fixed box understated a bus,
+    // truck or van, so the player's car could enter its rear or flank
+    // before the collision test noticed.
+    const halfExt = { bus: [1.23, 3.8], truck: [1.0, 2.6], van: [1.0, 2.45], suv: [0.98, 2.3] }[spec.type] || [0.93, 2.2];
+    travelCars.push({ group: car, speed: oncoming ? 14 : -4, oncoming, halfW: halfExt[0], halfL: halfExt[1], baseX: oncoming ? (i % 4 === 0 ? -1.5 : -4.5) : (i % 4 === 1 ? 1.5 : 4.5), signal: null, phase: null, phaseUntil: 0, driftFrom: 0, driftTo: 0, nextSignal: 2 + Math.random() * 4, honkAt: 0 });
   }
   // Zama HQ tower on the long drive (east side, z = -450): a tall dark
   // tower with a gold ZAMA sign, so the drive passes the Zama place on
@@ -5961,8 +5983,11 @@ function showDriveControls() {
       el.addEventListener('pointerleave', () => off());
       el.addEventListener('pointercancel', () => off());
     };
-    hold(document.getElementById('driveGasBtn'), () => { drivePedalGas = true; }, () => { drivePedalGas = false; });
-    hold(document.getElementById('driveBrakeBtn'), () => { drivePedalBrake = true; }, () => { drivePedalBrake = false; });
+    // GAS and BRAKE are mutually exclusive, latest press wins: a
+    // brake left stuck down can never fight or follow a GAS press.
+    hold(document.getElementById('driveGasBtn'), () => { drivePedalGas = true; drivePedalBrake = false; }, () => { drivePedalGas = false; });
+    hold(document.getElementById('driveBrakeBtn'), () => { drivePedalBrake = true; drivePedalGas = false; }, () => { drivePedalBrake = false; });
+    wireDriveInputClear();
     document.getElementById('driveViewBtn').onclick = () => toggleDriveView();
     document.getElementById('driveHornBtn').onclick = () => { try { sfxHorn(1); } catch (e) { /* horn is decoration */ } };
     document.getElementById('driveSkipBtn').onclick = () => { if (lotEntryActive) finishLotEntryDrive(true); else if (lotExitActive) finishLotExitDrive({ skip: true }); else if (travelActive) endTravelDrive(true); };
@@ -6244,11 +6269,87 @@ function clearStaleOnFootBlockers() {
 // the road drive take over. Bounds and gate live in the car's own
 // (local) coordinates, so the station car (inside stationGroup, z
 // +300) and the lot cars (at the scene root) share the same code.
+// Gear rule for every drive context (lot exit, lot entry, road):
+// GAS always drives the car forward, in the direction it faces, and
+// never backward. BRAKE brings the car to a stop and holds it there;
+// it does not roll straight into reverse. Reversing is deliberate:
+// brake must be released after the stop and pressed again, or pressed
+// fresh from a standstill (the reverse-out of a lot). A brake input
+// stuck down (a lost keyup, a pedal release the page never saw) can
+// therefore never turn a stop into a reverse, and pressing GAS
+// cancels any reverse at once instead of rolling backward while the
+// speed climbs back through zero.
+function newDriveGear() { return { brakeDown: false, reversing: false, stopped: false }; }
+function driveSpeedStep(speed, gas, brake, dt, maxF, maxR, creep, gear) {
+  if (gas) {
+    gear.reversing = false;
+    gear.stopped = false;
+    gear.brakeDown = !!brake; // a brake still held under GAS must be re-pressed to reverse later
+    return Math.min(maxF, Math.max(0, speed) + 6 * dt);
+  }
+  if (brake) {
+    if (speed > 0) {
+      const next = Math.max(0, speed - 10 * dt);
+      if (next === 0) { gear.reversing = false; gear.stopped = true; }
+      gear.brakeDown = true;
+      return next;
+    }
+    if (speed < 0 || gear.reversing) {
+      gear.reversing = true;
+      gear.stopped = false;
+      gear.brakeDown = true;
+      return Math.max(-maxR, speed - 6 * dt);
+    }
+    // Stopped: only a fresh brake press selects reverse.
+    if (!gear.brakeDown) {
+      gear.reversing = true;
+      gear.stopped = false;
+      gear.brakeDown = true;
+      return Math.max(-maxR, -6 * dt);
+    }
+    gear.stopped = true;
+    return 0; // brake held through the stop: hold still, never reverse
+  }
+  gear.brakeDown = false;
+  if (speed < 0) {
+    const next = Math.min(0, speed + 4 * dt);
+    if (next === 0) { gear.reversing = false; gear.stopped = true; }
+    return next;
+  }
+  // Braked to a stop and released: stay stopped until GAS or a fresh
+  // brake press. Without this latch the road creep would roll the
+  // car forward again, and no fresh press could ever select reverse.
+  if (gear.stopped) return 0;
+  if (creep > 0) {
+    if (speed > creep) return Math.max(creep, speed - 4 * dt);
+    if (speed < creep) return Math.min(creep, speed + 4 * dt);
+  } else if (speed > 0) return Math.max(0, speed - 4 * dt);
+  return speed;
+}
+// A lost keyup or pedal release must not leave an input stuck down:
+// losing focus clears every drive input, and releasing the pointer
+// anywhere clears the pedals.
+let driveInputClearWired = false;
+function wireDriveInputClear() {
+  if (driveInputClearWired) return;
+  driveInputClearWired = true;
+  const clearAll = () => {
+    for (const k in driveKeys) driveKeys[k] = false;
+    lotExitKeys = {}; lotEntryKeys = {};
+    drivePedalGas = false; drivePedalBrake = false;
+  };
+  try { addEventListener('blur', clearAll); } catch (e) { /* ignore */ }
+  try { document.addEventListener('visibilitychange', () => { if (document.hidden) clearAll(); }); } catch (e) { /* ignore */ }
+  try { addEventListener('pointerup', () => { drivePedalGas = false; drivePedalBrake = false; }); } catch (e) { /* ignore */ }
+  try { addEventListener('pointercancel', () => { drivePedalGas = false; drivePedalBrake = false; }); } catch (e) { /* ignore */ }
+}
 let lotExitActive = false, lotExitToKey = null, lotExitOnArrive = null;
 let lotExitCar = null, lotExitSpeed = 0, lotExitYaw = 0, lotExitX = 0, lotExitZ = 0;
 let lotExitBounds = null, lotExitGate = null, lotExitGateMesh = null, lotExitIsRental = false;
 let lotExitView = 'chase';
 let lotExitKeys = {};
+let lotExitGear = newDriveGear();
+let lotExitTurn = null; // { from, to, t, dur, banner } while the car turns to face the gate
 let lotExitKeyHandler = null, lotExitKeyUpHandler = null;
 const LOT_EXIT_MAX_SPEED = 6, LOT_EXIT_REVERSE_MAX = 3, LOT_EXIT_STEER = 1.6;
 function beginLotExitDrive(toKey, onArrive, opts) {
@@ -6299,6 +6400,8 @@ function beginLotExitDrive(toKey, onArrive, opts) {
   lotExitYaw = car.rotation.y || 0;
   lotExitSpeed = 0; state.yaw = 0; state.pitch = 0; try { setThirdPerson(true); } catch (e) { /* camera state is best effort */ } lotExitView = getDriveCameraView();
   lotExitKeys = {};
+  lotExitGear = newDriveGear();
+  closeCarDoors(car); // driving out starts with the door fully shut
   // The gate: two glowing posts and a DRIVE OUT board at the lot
   // edge, so the way out is visible from the driver's seat.
   try {
@@ -6346,7 +6449,14 @@ function beginLotExitDrive(toKey, onArrive, opts) {
     if (k === 'escape') { finishLotExitDrive({ skip: true }); return; }
     if (k === 'c' && !e.repeat) { toggleLotExitView(e); return; }
     if (k === 'h' && !e.repeat) { try { sfxHorn(1); } catch (err) { /* horn is decoration */ } return; }
-    if (k === 'w' || k === 'a' || k === 's' || k === 'd' || k === 'arrowup' || k === 'arrowleft' || k === 'arrowdown' || k === 'arrowright') lotExitKeys[k] = true;
+    if (k === 'w' || k === 'a' || k === 's' || k === 'd' || k === 'arrowup' || k === 'arrowleft' || k === 'arrowdown' || k === 'arrowright') {
+      lotExitKeys[k] = true;
+      // Latest pedal wins: GAS clears any brake still recorded down
+      // (and the other way round), so a stuck input cannot reverse
+      // the car after a stop.
+      if (k === 'w' || k === 'arrowup') { lotExitKeys['s'] = false; lotExitKeys['arrowdown'] = false; drivePedalBrake = false; }
+      if (k === 's' || k === 'arrowdown') { lotExitKeys['w'] = false; lotExitKeys['arrowup'] = false; drivePedalGas = false; }
+    }
   };
   lotExitKeyUpHandler = (e) => {
     const k = (e.key || '').toLowerCase();
@@ -6354,21 +6464,32 @@ function beginLotExitDrive(toKey, onArrive, opts) {
   };
   addEventListener('keydown', lotExitKeyHandler, true);
   addEventListener('keyup', lotExitKeyUpHandler, true);
-  // The banner names the trip and how to drive out of it. The gate
-  // sits behind the car in the lots (the car faces the building), so
-  // there it is a reverse-out; at the station the gate is ahead, so
-  // it is a drive straight out.
+  // Every drive-out is forward. In the lots the car is parked facing
+  // the building with the gate behind it, and telling him to reverse
+  // out left him stuck at Long Island City clicking GAS and BRAKE
+  // while the car only crept backward (user recording 2026-12-13).
+  // So when the gate is not ahead, the car first turns, visibly and
+  // continuously, to face the gate; then GAS (or W) drives it out
+  // forward and he steers into his lane, exactly like the rental
+  // drive-out at the station where the gate is already ahead.
   const to = TRAVEL_PLACES[toKey];
   const destName = to ? to.name : 'your destination';
-  const fx = Math.sin(lotExitYaw), fz = Math.cos(lotExitYaw);
-  const gx = gate.x - startX, gz = gate.z - startZ;
-  const gl = Math.hypot(gx, gz) || 1;
-  const ahead = (fx * gx + fz * gz) / gl;
-  const how = ahead >= 0 ? 'hold W to drive out' : 'hold S to reverse out';
+  const wantYaw = Math.atan2(gate.x - startX, gate.z - startZ);
+  let yawDiff = wantYaw - lotExitYaw;
+  while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+  while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+  const driveBanner = 'Driving out to ' + destName + ' - hold GAS (or W) to drive out forward, A/D or the arrow keys to steer. Drive through the green DRIVE OUT gate and steer into your lane to join the road. BRAKE (or S) brakes, and a fresh BRAKE press at a stop reverses. H to honk, Esc or Skip to go straight to the road.';
+  lotExitTurn = Math.abs(yawDiff) > 0.6
+    ? { from: lotExitYaw, to: lotExitYaw + yawDiff, t: 0, dur: Math.max(0.7, Math.abs(yawDiff) / 1.9), banner: driveBanner }
+    : null;
   lotExitActive = true;
   try { showDriveControls(); } catch (e) { /* controls are best effort */ }
   try { showGetOutButton(); } catch (e) { /* button is best effort */ }
-  try { showActionBanner('Driving out to ' + destName + ' - ' + how + ', A/D to steer. Drive through the green DRIVE OUT gate and steer into your lane to join the road. H to honk, Esc or Skip to go straight to the road.'); } catch (e) { /* banner is best effort */ }
+  try {
+    showActionBanner(lotExitTurn
+      ? 'Turning the car to face the DRIVE OUT gate, then hold GAS (or W) to drive out forward to ' + destName + '.'
+      : driveBanner);
+  } catch (e) { /* banner is best effort */ }
   try { toast('Drive out of the lot yourself - reach the green gate to join the road to ' + destName + '.'); } catch (e) { /* toast is best effort */ }
 }
 function updateLotExitDrive(dt, t) {
@@ -6377,15 +6498,32 @@ function updateLotExitDrive(dt, t) {
   // is off, he is on foot again at the lot, and the Map button is
   // still there to pick a destination again.
   if (!parkedSeatActive || !lotExitCar) { cancelLotExitDrive(); return; }
+  closeCarDoors(lotExitCar);
+  if (lotExitTurn) {
+    // Visible turn to face the gate, door shut, before he drives.
+    lotExitTurn.t += dt;
+    const k = Math.min(1, lotExitTurn.t / lotExitTurn.dur);
+    const smooth = k * k * (3 - 2 * k);
+    lotExitYaw = lotExitTurn.from + (lotExitTurn.to - lotExitTurn.from) * smooth;
+    lotExitSpeed = 0;
+    try {
+      lotExitCar.position.set(lotExitX, 0, lotExitZ);
+      lotExitCar.rotation.y = lotExitYaw;
+      positionDriveCamera(camera, lotExitCar, lotExitView, state.yaw, state.pitch);
+    } catch (e) { /* car and camera are best effort */ }
+    if (k >= 1) {
+      const banner = lotExitTurn.banner;
+      lotExitTurn = null;
+      lotExitGear = newDriveGear();
+      try { showActionBanner(banner); } catch (e) { /* banner is best effort */ }
+    }
+    return;
+  }
   const gas = lotExitKeys['w'] || lotExitKeys['arrowup'] || drivePedalGas;
   const brake = lotExitKeys['s'] || lotExitKeys['arrowdown'] || drivePedalBrake;
   const steer = ((lotExitKeys['d'] || lotExitKeys['arrowright']) ? 1 : 0) - ((lotExitKeys['a'] || lotExitKeys['arrowleft']) ? 1 : 0);
-  if (gas) lotExitSpeed = Math.min(LOT_EXIT_MAX_SPEED, lotExitSpeed + 6 * dt);
-  else if (brake) {
-    if (lotExitSpeed > 0) lotExitSpeed = Math.max(0, lotExitSpeed - 10 * dt);
-    else lotExitSpeed = Math.max(-LOT_EXIT_REVERSE_MAX, lotExitSpeed - 6 * dt);
-  } else if (lotExitSpeed > 0) lotExitSpeed = Math.max(0, lotExitSpeed - 4 * dt);
-  else if (lotExitSpeed < 0) lotExitSpeed = Math.min(0, lotExitSpeed + 4 * dt);
+  lotExitSpeed = driveSpeedStep(lotExitSpeed, gas, brake, dt, LOT_EXIT_MAX_SPEED, LOT_EXIT_REVERSE_MAX, 0, lotExitGear);
+  closeCarDoors(lotExitCar); // the door stays shut for the whole drive
   // Steering turns the car: D is always screen-right, and reversing
   // flips the sense, like a real car. No creep in the lot: the car
   // only moves when he drives it, so it never rolls into the gate
@@ -6450,6 +6588,7 @@ function endLotExitPhase(keepGateMesh) {
   lotExitToKey = null; lotExitOnArrive = null;
   lotExitCar = null; lotExitParent = null; lotExitIsRental = false;
   lotExitSpeed = 0;
+  lotExitTurn = null;
 }
 function finishLotExitDrive(opts) {
   if (!lotExitActive) return;
@@ -6459,6 +6598,7 @@ function finishLotExitDrive(opts) {
   const car = lotExitCar;
   const speed = lotExitSpeed;
   const heldKeys = { ...lotExitKeys };
+  const gear = { ...lotExitGear };
   const view = lotExitView;
   const continuous = !o.skip && lotExitRoadPrepared && !!car;
   endLotExitPhase(continuous);
@@ -6476,7 +6616,7 @@ function finishLotExitDrive(opts) {
     if (arrivalCar === car) arrivalCar = null;
     if (rentalExtraCar === car) rentalExtraCar = null;
     for (const m of [1, 2, 3]) if (parkedCars[m] === car) parkedCars[m] = null;
-    startTravelDrive(toKey, onArrive, { continuous: true, car, speed, keys: heldKeys, view });
+    startTravelDrive(toKey, onArrive, { continuous: true, car, speed, keys: heldKeys, view, gear });
     // The rental wrapper (pad, sign and hit box) stays at the
     // station; the car itself has driven away in the road scene.
     if (wasRental) { try { disposeStationRental(); } catch (e) { /* rental is best effort */ } }
@@ -6521,6 +6661,7 @@ let lotEntryCar = null, lotEntrySpeed = 0, lotEntryYaw = 0, lotEntryX = 0, lotEn
 let lotEntryBounds = null, lotEntrySpot = null, lotEntrySpotMesh = null;
 let lotEntryView = 'chase';
 let lotEntryKeys = {};
+let lotEntryGear = newDriveGear();
 let lotEntryKeyHandler = null, lotEntryKeyUpHandler = null;
 const LOT_ENTRY_MAX_SPEED = 6, LOT_ENTRY_REVERSE_MAX = 3, LOT_ENTRY_STEER = 1.6;
 // The car the player just parked himself, for the arrival to adopt:
@@ -6634,6 +6775,8 @@ function beginLotEntryDrive(toKey, onArrive, opts) {
   lotEntryYaw = Math.PI;
   lotEntrySpeed = 0; state.yaw = 0; state.pitch = 0; try { setThirdPerson(true); } catch (e) { /* camera state is best effort */ } lotEntryView = getDriveCameraView();
   lotEntryKeys = {};
+  lotEntryGear = newDriveGear();
+  closeCarDoors(car);
   // The marked spot: the PARK HERE marker at the bay entrance.
   try { lotEntrySpotMesh = buildLotEntryMarker(parent, spot); } catch (e) { lotEntrySpotMesh = null; /* marker is decoration */ }
   // Seat the driver in the car by hand, not through the parked seat:
@@ -6667,7 +6810,11 @@ function beginLotEntryDrive(toKey, onArrive, opts) {
     if (k === 'escape') { finishLotEntryDrive(true); return; }
     if (k === 'c' && !e.repeat) { toggleLotEntryView(e); return; }
     if (k === 'h' && !e.repeat) { try { sfxHorn(1); } catch (err) { /* horn is decoration */ } return; }
-    if (k === 'w' || k === 'a' || k === 's' || k === 'd' || k === 'arrowup' || k === 'arrowleft' || k === 'arrowdown' || k === 'arrowright') lotEntryKeys[k] = true;
+    if (k === 'w' || k === 'a' || k === 's' || k === 'd' || k === 'arrowup' || k === 'arrowleft' || k === 'arrowdown' || k === 'arrowright') {
+      lotEntryKeys[k] = true;
+      if (k === 'w' || k === 'arrowup') { lotEntryKeys['s'] = false; lotEntryKeys['arrowdown'] = false; drivePedalBrake = false; }
+      if (k === 's' || k === 'arrowdown') { lotEntryKeys['w'] = false; lotEntryKeys['arrowup'] = false; drivePedalGas = false; }
+    }
   };
   lotEntryKeyUpHandler = (e) => {
     const k = (e.key || '').toLowerCase();
@@ -6690,12 +6837,8 @@ function updateLotEntryDrive(dt, t) {
   const gas = lotEntryKeys['w'] || lotEntryKeys['arrowup'] || drivePedalGas;
   const brake = lotEntryKeys['s'] || lotEntryKeys['arrowdown'] || drivePedalBrake;
   const steer = ((lotEntryKeys['d'] || lotEntryKeys['arrowright']) ? 1 : 0) - ((lotEntryKeys['a'] || lotEntryKeys['arrowleft']) ? 1 : 0);
-  if (gas) lotEntrySpeed = Math.min(LOT_ENTRY_MAX_SPEED, lotEntrySpeed + 6 * dt);
-  else if (brake) {
-    if (lotEntrySpeed > 0) lotEntrySpeed = Math.max(0, lotEntrySpeed - 10 * dt);
-    else lotEntrySpeed = Math.max(-LOT_ENTRY_REVERSE_MAX, lotEntrySpeed - 6 * dt);
-  } else if (lotEntrySpeed > 0) lotEntrySpeed = Math.max(0, lotEntrySpeed - 4 * dt);
-  else if (lotEntrySpeed < 0) lotEntrySpeed = Math.min(0, lotEntrySpeed + 4 * dt);
+  lotEntrySpeed = driveSpeedStep(lotEntrySpeed, gas, brake, dt, LOT_ENTRY_MAX_SPEED, LOT_ENTRY_REVERSE_MAX, 0, lotEntryGear);
+  closeCarDoors(lotEntryCar);
   // Steering turns the car: D is always screen-right, and reversing
   // flips the sense, like a real car. No creep in the lot: the car
   // only moves when he drives it, so it never rolls into the spot
@@ -7001,6 +7144,8 @@ function startTravelDrive(toKey, onArrive, opts) {
   // the camera view, Escape (or the Skip button) arrives at once. The
   // on-screen GAS and BRAKE pedals do the same on touch.
   driveSpeed = continuous && isFinite(o.speed) ? o.speed : DRIVE_CREEP_SPEED;
+  driveGear = continuous && o.gear ? { brakeDown: !!o.gear.brakeDown, reversing: !!o.gear.reversing, stopped: !!o.gear.stopped } : newDriveGear();
+  if (driveCar) closeCarDoors(driveCar); // the road drive starts with the door fully shut
   try { setThirdPerson(true); } catch (e) { /* camera state is best effort */ }
   driveView = continuous && o.view ? o.view : getDriveCameraView();
   driveKeys.w = driveKeys.a = driveKeys.s = driveKeys.d = false;
@@ -7027,7 +7172,11 @@ function startTravelDrive(toKey, onArrive, opts) {
     // the home chooser's H is guarded by __lsHomeActive /
     // __lsTravelActive, so it never fires here.
     if (k === 'h' && !e.repeat) { try { sfxHorn(1); } catch (e) { /* horn is decoration */ } return; }
-    if (k === 'w' || k === 'a' || k === 's' || k === 'd' || k === 'arrowup' || k === 'arrowleft' || k === 'arrowdown' || k === 'arrowright') driveKeys[k] = true;
+    if (k === 'w' || k === 'a' || k === 's' || k === 'd' || k === 'arrowup' || k === 'arrowleft' || k === 'arrowdown' || k === 'arrowright') {
+      driveKeys[k] = true;
+      if (k === 'w' || k === 'arrowup') { driveKeys['s'] = false; driveKeys['arrowdown'] = false; drivePedalBrake = false; }
+      if (k === 's' || k === 'arrowdown') { driveKeys['w'] = false; driveKeys['arrowup'] = false; drivePedalGas = false; }
+    }
   };
   driveKeyUpHandler = (e) => {
     const k = (e.key || '').toLowerCase();
@@ -7141,13 +7290,8 @@ function updateTravelDrive(dt, t) {
   const gas = driveKeys['w'] || driveKeys['arrowup'] || drivePedalGas;
   const brake = driveKeys['s'] || driveKeys['arrowdown'] || drivePedalBrake;
   const steer = ((driveKeys['d'] || driveKeys['arrowright']) ? 1 : 0) - ((driveKeys['a'] || driveKeys['arrowleft']) ? 1 : 0);
-  if (gas) driveSpeed = Math.min(DRIVE_MAX_SPEED, driveSpeed + 6 * dt);
-  else if (brake) {
-    if (driveSpeed > 0) driveSpeed = Math.max(0, driveSpeed - 10 * dt);
-    else driveSpeed = Math.max(-DRIVE_REVERSE_MAX, driveSpeed - 6 * dt);
-  }
-  else if (driveSpeed > DRIVE_CREEP_SPEED) driveSpeed = Math.max(DRIVE_CREEP_SPEED, driveSpeed - 4 * dt);
-  else if (driveSpeed < DRIVE_CREEP_SPEED) driveSpeed = Math.min(DRIVE_CREEP_SPEED, driveSpeed + 4 * dt);
+  driveSpeed = driveSpeedStep(driveSpeed, gas, brake, dt, DRIVE_MAX_SPEED, DRIVE_REVERSE_MAX, DRIVE_CREEP_SPEED, driveGear);
+  if (driveCar) closeCarDoors(driveCar); // never hangs open on the road
   // Steering: slide the car across the road, clamped to the driving
   // area so it stays on the asphalt. The car keeps its lane when
   // nobody steers.
@@ -7172,7 +7316,7 @@ function updateTravelDrive(dt, t) {
     // Only forward distance actually driven counts toward the miles.
     let fwdMetres = 0;
     const driveHitBoxes = travelParkedBoxes.slice();
-    for (const c of travelCars) driveHitBoxes.push({ x0: c.group.position.x - 1.025, z0: c.group.position.z - 2.2, x1: c.group.position.x + 1.025, z1: c.group.position.z + 2.2 });
+    for (const c of travelCars) driveHitBoxes.push({ x0: c.group.position.x - (c.halfW || 0.93) - 0.12, z0: c.group.position.z - (c.halfL || 2.2) - 0.12, x1: c.group.position.x + (c.halfW || 0.93) + 0.12, z1: c.group.position.z + (c.halfL || 2.2) + 0.12 });
     for (const pp of travelPedestrians) driveHitBoxes.push({ x0: pp.x - 0.42, z0: pp.z - 0.42, x1: pp.x + 0.42, z1: pp.z + 0.42 });
     const totalDz = -driveSpeed * dt;
     const steps = Math.max(1, Math.ceil(Math.max(Math.abs(totalDz), Math.abs(wantCarX - driveCarX)) / 0.12));
@@ -7235,12 +7379,31 @@ function updateTravelDrive(dt, t) {
       if (ahead > -4.2 && ahead < 8) { blocked = true; break; }
     }
     if (!blocked && driveCar) {
-      const gap = c.oncoming ? driveCar.position.z - c.group.position.z : c.group.position.z - driveCar.position.z;
-      if (gap > 0 && gap < 12 && Math.abs(c.group.position.x - driveCarX) < 1.8) blocked = true;
+      // Brake with clear space, measured edge to edge, not centre to
+      // centre: a same-direction car behind a stopped player (the
+      // taxi at his rear bumper in the recording) and an oncoming car
+      // ahead both hold well clear. Passing in the next lane is fine
+      // only with real lateral clearance; a car alongside with less
+      // than that holds instead of squeezing through his flank.
+      const centreGap = c.oncoming ? driveCar.position.z - c.group.position.z : c.group.position.z - driveCar.position.z;
+      const edgeGap = centreGap - ((c.halfL || 2.2) + 2.2);
+      const lateralClear = Math.abs(c.group.position.x - driveCarX) >= (c.halfW || 0.93) + 0.93 + 0.35;
+      if (!lateralClear && centreGap > 0 && edgeGap < 7) blocked = true;
+      if (!lateralClear && Math.abs(centreGap) < (c.halfL || 2.2) + 2.2 + 1) blocked = true; // alongside without clear space: hold
     }
     if (!blocked) c.group.position.z += c.speed * dt;
-    if (c.group.position.z > 10) c.group.position.z = -710;
-    if (c.group.position.z < -720) c.group.position.z = 0;
+    // Wrap far from the player: a car reappearing at the road start
+    // must never spawn on top of a player stopped there.
+    if (c.group.position.z > 10 || c.group.position.z < -720) {
+      let wrapZ = c.group.position.z > 10 ? -710 : 0;
+      if (driveCar && Math.abs(wrapZ - driveCar.position.z) < 45) {
+        wrapZ = Math.max(-715, Math.min(5, driveCar.position.z - 180));
+        if (Math.abs(wrapZ - driveCar.position.z) < 45) wrapZ = Math.max(-715, Math.min(5, driveCar.position.z + 180));
+      }
+      c.group.position.z = wrapZ;
+      c.group.position.x = c.baseX;
+      c.signal = null; c.phase = null;
+    }
     // Indicators: a car about to change lanes signals first (1.5 s
     // of blinking on the turning side), then drifts across, then
     // drifts back, and the signal goes off. The signalled side
@@ -7259,8 +7422,17 @@ function updateTravelDrive(dt, t) {
       if (c.phase === 'signal' && travelT >= c.phaseUntil) { c.phase = 'drift'; c.phaseUntil = travelT + 1.5; }
       else if (c.phase === 'drift') {
         const k = Math.min(1, 1 - (c.phaseUntil - travelT) / 1.5);
-        c.group.position.x = c.driftFrom + (c.driftTo - c.driftFrom) * k;
-        if (travelT >= c.phaseUntil) { c.phase = 'return'; c.phaseUntil = travelT + 1.5; c.driftFrom = c.group.position.x; }
+        let driftX = c.driftFrom + (c.driftTo - c.driftFrom) * k;
+        // Never drift sideways into the player's car: if he is
+        // alongside or close behind/ahead, the drift stops and the
+        // car returns to its own lane instead.
+        if (driveCar && Math.abs(c.group.position.z - driveCar.position.z) < (c.halfL || 2.2) + 4
+          && Math.abs(driftX - driveCarX) < (c.halfW || 0.93) + 0.93 + 0.35) {
+          driftX = c.group.position.x;
+          c.phase = 'return'; c.phaseUntil = travelT + 1.5; c.driftFrom = c.group.position.x;
+        }
+        c.group.position.x = driftX;
+        if (c.phase === 'drift' && travelT >= c.phaseUntil) { c.phase = 'return'; c.phaseUntil = travelT + 1.5; c.driftFrom = c.group.position.x; }
       } else if (c.phase === 'return') {
         const k = Math.min(1, 1 - (c.phaseUntil - travelT) / 1.5);
         c.group.position.x = c.driftFrom + (c.baseX - c.driftFrom) * k;
@@ -8647,7 +8819,10 @@ function handleTap(clientX, clientY) {
   // dialogue is open: the player is seated in the car and the door is
   // how he gets out. A tap on the door opens it; anything else is
   // ignored while reading, as before.
-  if (parkedSeatActive && parkedSeat && parkedSeat.doorHit) {
+  // While driving (out of the lot, into the lot, or on the road) a tap
+  // on the car is not a get-out: the door only opens from a parked
+  // seat on foot. The deliberate Get out button still works in a lot.
+  if (parkedSeatActive && parkedSeat && parkedSeat.doorHit && !lotExitActive && !lotEntryActive && !travelActive) {
     const doorHits = ray.intersectObject(parkedSeat.doorHit, false);
     if (doorHits.length) { interact('carDoor'); return; }
     // A tap anywhere on the parked car also opens the door: from the
