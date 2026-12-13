@@ -620,7 +620,11 @@ const modelGroups = {};
 function placeHuman(group, name, x, z, faceYaw, baseScale) {
   group.position.set(x, 0, z); group.rotation.y = faceYaw;
   group.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
-  humans.push({ group, name, baseScale, phase: Math.random() * 6 });
+  // Keep the full build scale: rigged Ara people are built wider than
+  // tall (body width on X/Z), and the breathing loop must preserve
+  // that instead of resetting every axis to one base scale, which
+  // stretched fat builds into tall ones.
+  humans.push({ group, name, baseScale, baseScaleX: group.scale.x || baseScale, baseScaleY: group.scale.y || baseScale, baseScaleZ: group.scale.z || baseScale, phase: Math.random() * 6 });
   humanGroups.push(group); modelGroups[name] = { group };
   return group;
 }
@@ -756,10 +760,29 @@ async function loadHumans() {
     try { registerHumans(humans); } catch (e) { /* gestures are best effort */ }
     try { registerLipSyncHumans(humans); } catch (e) { /* lip-sync is best effort */ }
   };
+  // Measure a model's height from its raw geometry, never from
+  // Box3.setFromObject: on a skinned Ara mesh that reads the skinned
+  // bounds, which collapse while the bones are unposed at load time
+  // (about 0.46 m for a 1.7 m person), so the scale came out near 3.6
+  // and Jade, Caleb and the Nurse stood over 6 m tall in the control
+  // room, the courtroom and the escape. Same measurement Act I and
+  // the player loader already use.
+  const modelHeight = (group) => {
+    group.updateMatrixWorld(true);
+    let minY = Infinity, maxY = -Infinity;
+    const gb = new THREE.Box3();
+    group.traverse(o => {
+      if (!o.isMesh || !o.geometry || !o.geometry.attributes || !o.geometry.attributes.position) return;
+      if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+      gb.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld);
+      if (gb.min.y < minY) minY = gb.min.y;
+      if (gb.max.y > maxY) maxY = gb.max.y;
+    });
+    return (maxY > minY) ? (maxY - minY) : 0;
+  };
   const addJade = (jade) => {
     const jg = jade.scene; jg.name = 'jade';
-    const jb = new THREE.Box3().setFromObject(jg); const js = new THREE.Vector3(); jb.getSize(js);
-    const jscale = 1.68 / js.y; jg.scale.setScalar(jscale);
+    const jscale = 1.68 / modelHeight(jg); jg.scale.setScalar(jscale);
     gControl.add(jg); placeHuman(jg, 'jade', -1.4, 4.5, Math.PI, jscale);
     afterHuman();
   };
@@ -770,8 +793,7 @@ async function loadHumans() {
     // are skipped. The old Caleb file is still loaded once, separately,
     // as the clone base for the role figures (see addCalebClones).
     const cg = caleb.scene; cg.name = 'caleb';
-    const cb = new THREE.Box3().setFromObject(cg); const cs = new THREE.Vector3(); cb.getSize(cs);
-    const cscale = 1.68 / cs.y; cg.scale.setScalar(cscale);
+    const cscale = 1.68 / modelHeight(cg); cg.scale.setScalar(cscale);
     gControl.add(cg); placeHuman(cg, 'caleb', 1.4, 4.5, Math.PI, cscale);
     afterHuman();
   };
@@ -824,8 +846,7 @@ async function loadHumans() {
 
   const addNurse = (nurse) => {
     const ng = nurse.scene; ng.name = 'nurse';
-    const nb = new THREE.Box3().setFromObject(ng); const ns = new THREE.Vector3(); nb.getSize(ns);
-    const nscale = 1.68 / ns.y; ng.scale.setScalar(nscale);
+    const nscale = 1.68 / modelHeight(ng); ng.scale.setScalar(nscale);
     gCourt.add(ng); placeHuman(ng, 'nurse', -4.5, 2, 0.5, nscale);
     afterHuman();
   };
@@ -2701,12 +2722,12 @@ function animate() {
   }
   for (const h of humans) {
     const bt = t * 1.1 + h.phase;
-    h.group.scale.set(h.baseScale, h.baseScale * (1 + Math.sin(bt) * 0.012), h.baseScale);
+    h.group.scale.set(h.baseScaleX !== undefined ? h.baseScaleX : h.baseScale, (h.baseScaleY !== undefined ? h.baseScaleY : h.baseScale) * (1 + Math.sin(bt) * 0.012), h.baseScaleZ !== undefined ? h.baseScaleZ : h.baseScale);
   }
   updateSpeakingGestures(t); // speaking bob, nod, lean and turn (no-op with no speaker)
   // Sound: footsteps while moving, heartbeat and score tension by chapter.
   // The escape is the tense one: sirens, engine, a fast heartbeat.
-  const moving = keys['w'] || keys['a'] || keys['s'] || keys['d'];
+  const moving = keys['w'] || keys['a'] || keys['s'] || keys['d'] || keys['arrowup'] || keys['arrowleft'] || keys['arrowdown'] || keys['arrowright'];
   let tension = 0.2, hb = 0;
   if (state.chapter === 1) tension = 0.3;
   if (state.chapter === 2) tension = 0.25;
