@@ -15,7 +15,7 @@ import { makeCrowd, makePedestrian, updatePedestrian, showBriefing, separateCrow
 import { makeSeatedPerson, updateSeatedPerson, onCrowdReady, pickLook, makeRiggedPerson } from './crowd.js';
 import { moveDelta, applyPlayerPresence, beginPlayerFrame, setPlayerPos, getPlayerPos, buildCar, buildPlayerCar, hasKey, giveKey, getAvatar, setAvatarPose, detachAvatar, setThirdPerson, isThirdPerson, getCameraView, cycleCameraView, getDriveCameraView, cameraViewLabel, positionDriveCamera, resolveMove, addBoxCollider, clearPinchPointers } from './player.js';
 import { readingTimeMs, speakLine } from './speak.js';
-import { sfxHorn, isSoundMuted } from './sound.js';
+import { sfxHorn, isSoundMuted, setAmbient } from './sound.js';
 
 let homeActive = false, homeRaf = 0, homeScene = null, homeCamera = null;
 let homeKind = null, homeOnLeave = null;
@@ -1237,6 +1237,7 @@ function startPrologueDrive() {
   leavePlace();
   buildPrologueDriveScene();
   homeKind = 'drive';
+  try { setAmbient('city'); } catch (e) { /* sound is best effort */ }
   homeActive = true;
   window.__lsHomeActive = true;
   plDriveActive = true;
@@ -4631,6 +4632,17 @@ export function enterPlace(kind, onLeave, options) {
   if (homePrologue && kind === 'mansion') { homeCallDone = false; prologueInBed = true; prologueSeated = false; } // a fresh prologue: the player wakes in bed, the phone has not been answered yet
   if (opts.onBoardTrain) prologueOnBoardTrain = opts.onBoardTrain;
   homeKind = kind; homeOnLeave = onLeave || null;
+  // The place sound stays at its place: each interior and exterior
+  // gets its own ambient, and entering it switches the last place's
+  // sound off. Nothing follows him from one place to the next.
+  try {
+    const amb = kind === 'terminal' ? 'station'
+      : kind === 'symposium' || kind === 'lobby' ? 'court'
+      : kind === 'windtunnel' || kind === 'sensorvault' || kind === 'industry' ? 'control'
+      : kind === 'terminalFront' || kind === 'carpark' || kind === 'fillingstation' ? 'city'
+      : 'room';
+    setAmbient(amb);
+  } catch (e) { /* sound is best effort */ }
   homeScene = new THREE.Scene();
   homeTargets = [];
   homeSeats = [];
