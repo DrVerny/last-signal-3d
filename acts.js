@@ -20,11 +20,16 @@ const ACTS = {
   3: { file: './act3.js', name: 'Act III: The Human Signal', help: 'Drag to look around • Click glowing objects to inspect • WASD to move • R / Reset view • B / Store • H / Home • Act III: the control center, the courtroom, the escape, the safehouse, the press conference, the bridge at dawn' }
 };
 // Build version for cache-busting the act modules: the browser can hold
-// a stale game.js/act2.js/act3.js in its module cache even after a hard
-// reload, and a stale act module can hang the boot on "Loading
-// characters..." forever. Appending ?v= forces a fresh fetch. Bump this
-// on every push that changes an act module.
-const BUILD_VERSION = 'bootfix-2';
+// a stale game.js/act2.js/act3.js in its HTTP cache (GitHub Pages sends
+// max-age=600) and run the old code for minutes after a push, which
+// looked exactly like a fix not working (user 2026-12-13: Batch 13 live
+// and verified, drive-out still reversing on his PC). A fixed version
+// string only helps when someone remembers to bump it, and Batches
+// 10-13 changed act2.js without bumping. So the version is the load
+// time: every page load fetches the act module fresh from the server,
+// and a pushed fix is live on the next reload, no hard reload needed.
+const BUILD_VERSION = 'b' + Date.now();
+const BUILD_STAMP = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 const CUR_KEY = 'lastSignalCurrentAct';
 let currentAct = 0;
 const actModules = {};
@@ -49,7 +54,7 @@ function setActChrome(n) {
     const name = document.getElementById('hudActName');
     if (name) name.textContent = '- ' + ACTS[n].name;
     const help = document.getElementById('help');
-    if (help) help.textContent = ACTS[n].help;
+    if (help) help.textContent = ACTS[n].help + ' • build ' + BUILD_STAMP;
     // Exterior view and the flashlight are Act I only.
     const ex = document.getElementById('exteriorBtn');
     if (ex) ex.style.display = n === 1 ? '' : 'none';
