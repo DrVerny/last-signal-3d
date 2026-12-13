@@ -396,7 +396,7 @@ export function attachObstacles(list, obstacles) {
 const SEP_DIST = 0.5;
 const PLAYER_SEP = 0.6;
 const PLAYER_VEER_DIST = 1.4;
-const SEP_LATOFF_MAX = 1.2;
+const SEP_LATOFF_MAX = 2.4;
 function clampLatOff(v) { return Math.max(-SEP_LATOFF_MAX, Math.min(SEP_LATOFF_MAX, v)); }
 function applyPush(p, mx, mz) {
   // The whole step must land clear of every obstacle: the along-lane
@@ -456,12 +456,28 @@ function applyPush(p, mx, mz) {
 }
 function headingOf(p) {
   // Unit heading for the veer test: lane walkers travel along their
-  // lane axis, free walkers along their yaw, followers with their
-  // leader.
+  // lane axis, free walkers along their heading, followers with their
+  // leader. (This used to read p.dir / p.yaw, which no pedestrian
+  // carries, so every veer test saw a walker heading south.)
   const src = p.leader || p;
-  if (src.lane) return src.lane.axis === 'x' ? { x: src.dir || 1, z: 0 } : { x: 0, z: src.dir || 1 };
-  const yaw = src.yaw || 0;
-  return { x: Math.sin(yaw), z: Math.cos(yaw) };
+  const hd = src.heading || 0;
+  if (src.lane) {
+    if (src.lane.axis === 'x') return { x: Math.sin(hd) >= 0 ? 1 : -1, z: 0 };
+    return { x: 0, z: Math.cos(hd) >= 0 ? 1 : -1 };
+  }
+  return { x: Math.sin(hd), z: Math.cos(hd) };
+}
+// A lane walker walks along the lane, never across it. Headings used
+// to be random for lane walkers too, so the lane clamp ate the
+// sideways part of every step and a walker whose heading sat near
+// across the lane barely moved along it: two or three of them in one
+// place, standing still in a clump. Snap a moving lane walker's
+// heading to the lane axis, keeping the direction it chose. Standing
+// groups (speed 0) keep their facing.
+export function snapLaneHeading(p) {
+  if (!p || !p.lane || !p.speed || p.leader) return;
+  if (p.lane.axis === 'x') p.heading = Math.sin(p.heading) >= 0 ? Math.PI / 2 : -Math.PI / 2;
+  else p.heading = Math.cos(p.heading) >= 0 ? 0 : Math.PI;
 }
 function pushAroundFixed(person, nx, nz, overlap) {
   // A walker meeting a standing person steps sideways as well as
@@ -552,7 +568,16 @@ export function separateCrowd(list, player, dt) {
           }
           if (pFixed) pushAroundFixed(q, -nx, -nz, overlap);
           else if (qFixed) pushAroundFixed(p, nx, nz, overlap);
-          else { applyPush(p, nx * overlap / 2, nz * overlap / 2); applyPush(q, -nx * overlap / 2, -nz * overlap / 2); }
+          else {
+            // Both walking: part them and step each to their own
+            // right, so a head-on pair passes instead of advancing
+            // and being pushed back on the same line forever, with
+            // the next walkers queueing into a standing clump.
+            const hp = headingOf(p), hq = headingOf(q);
+            const side = overlap * 0.8;
+            applyPush(p, nx * overlap / 2 - hp.z * side, nz * overlap / 2 + hp.x * side);
+            applyPush(q, -nx * overlap / 2 - hq.z * side, -nz * overlap / 2 + hq.x * side);
+          }
         }
       }
     }
@@ -784,6 +809,7 @@ export function makePedestrian(opts) {
       baseY: o.baseY || 0,
       leader: o.leader || null, latOffset: o.latOffset || 0
     };
+    snapLaneHeading(person);
     // Queue this primitive for an upgrade to a rigged person when the
     // crowd models finish loading.
     try { queueUpgrade(person); } catch (e) { /* ignore */ }
@@ -803,6 +829,7 @@ export function updatePedestrian(p, dt) {
   // that the models may have finished loading.
   try { processUpgradeQueue(); } catch (e) { /* ignore */ }
   const oldX = p.x, oldZ = p.z;
+  snapLaneHeading(p);
   if (p.leader) {
     const l = p.leader;
     const lx = Math.cos(l.heading), lz = -Math.sin(l.heading); // lateral
@@ -870,7 +897,19 @@ export function updatePedestrian(p, dt) {
   const hitBox = p.obstacles ? obstacleAt(p.x, p.z, p.obstacles) : null;
   if (hitBox) {
     p.x = oldX; p.z = oldZ;
-    if (!p.leader && !p.lane) p.heading += Math.PI + (Math.random() - 0.5) * 1.2;
+    if (!p.leader && !p.lane && obstacleAt(oldX, oldZ, p.obstacles)) {
+      // Already inside a box (separation pushed him in): walk out
+      // through the nearest edge instead of turning on the spot
+      // inside it forever.
+      const b = obstacleAt(oldX, oldZ, p.obstacles);
+      const dl = oldX - b.minX, dr = b.maxX - oldX, dn = oldZ - b.minZ, ds = b.maxZ - oldZ;
+      const m = Math.min(dl, dr, dn, ds);
+      if (m === dl) p.x = b.minX - 0.05;
+      else if (m === dr) p.x = b.maxX + 0.05;
+      else if (m === dn) p.z = b.minZ - 0.05;
+      else p.z = b.maxZ + 0.05;
+    }
+    else if (!p.leader && !p.lane) p.heading += Math.PI + (Math.random() - 0.5) * 1.2;
     else if (!p.leader && p.lane) {
       // Sidestep to the far edge of the box on the walker's own side,
       // so the next step clears it: the side away from the box centre,
