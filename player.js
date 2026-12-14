@@ -1725,7 +1725,36 @@ function buildWheel(radius, width) {
   }
   const hub = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.16, radius * 0.16, width + 0.06, 10), carMat(0x1a1d20, 0.5, 0.6));
   hub.rotation.z = Math.PI / 2; g.add(hub);
+  // One bright marker on the rim face, so the roll reads clearly
+  // at speed instead of the spokes blurring into a plain disc.
+  const marker = new THREE.Mesh(new THREE.BoxGeometry(width + 0.08, radius * 0.2, radius * 0.2), carMat(0xf2c200, 0.4, 0.3));
+  marker.name = 'carWheelMarker';
+  marker.position.set(0, radius * 0.62, 0);
+  g.add(marker);
   return g;
+}
+// Roll a car's wheels by a signed distance in metres along the
+// car's own forward (+z): forward travel rolls them forward,
+// reverse rolls them backward, and no distance leaves them still.
+// steer is -1, 0 or 1 (A, none, D): the front wheels turn with it
+// and the steering wheel in the cabin turns too. Every car built
+// here registers its wheels in userData.wheels as
+// { pivot, spin, front, radius }: pivot yaws for steering, spin
+// rolls about the axle. The user reported 2026-12-13 that the
+// wheels did not rotate at all; they were static groups and no
+// drive update ever turned them.
+export function rollCarWheels(car, distance, steer) {
+  if (!car || !car.userData || !car.userData.wheels) return;
+  const d = isFinite(distance) ? distance : 0;
+  const st = Math.max(-1, Math.min(1, isFinite(steer) ? steer : 0));
+  car.userData.wheelAngle = (car.userData.wheelAngle || 0) + d;
+  car.userData.wheelSteer = st;
+  for (const w of car.userData.wheels) {
+    if (w.spin) w.spin.rotation.x = car.userData.wheelAngle / (w.radius || 0.34);
+    if (w.pivot) w.pivot.rotation.y = w.front ? -st * 0.42 : 0;
+  }
+  const sw = car.userData.steerWheel;
+  if (sw) sw.rotation.z = st * 2.0;
 }
 function carMat(color, roughness, metalness) {
   return new THREE.MeshStandardMaterial({ color, roughness: roughness === undefined ? 0.4 : roughness, metalness: metalness === undefined ? 0.5 : metalness });
@@ -1827,6 +1856,43 @@ function buildModelM4(color) {
   wheel.position.set(-0.38, 0.98, 0.62); wheel.rotation.x = -0.4; g.add(wheel);
   g.userData.steerPos = new THREE.Vector3(-0.38, 0.98, 0.62);
   g.userData.headPos = new THREE.Vector3(-0.38, 1.08, 0.35);
+  g.userData.steerWheel = wheel;
+  // The model wheels are separate meshes with their geometry baked
+  // in place, so spinning a node about the model origin would
+  // orbit the wheel instead of rolling it. Recentre each wheel
+  // geometry on its own axle, put the node at the axle, and
+  // register it like the procedural wheels: front wheels get a
+  // steering pivot, the combined rear mesh rolls about the shared
+  // rear axle line.
+  g.userData.wheels = [];
+  model.traverse(o => {
+    if (!o.isMesh || !/Wheel/.test(o.name || '')) return;
+    o.geometry = o.geometry.clone();
+    o.geometry.computeBoundingBox();
+    const bb = o.geometry.boundingBox;
+    const centre = new THREE.Vector3();
+    bb.getCenter(centre);
+    const size = new THREE.Vector3();
+    bb.getSize(size);
+    o.geometry.translate(-centre.x, -centre.y, -centre.z);
+    o.position.copy(centre);
+    const front = /Front/.test(o.name || '') || centre.z > 0;
+    o.name = 'carWheel';
+    const radius = Math.max(0.1, size.y / 2) * S;
+    if (front) {
+      const pivot = new THREE.Group();
+      pivot.name = 'carWheelPivot';
+      pivot.position.copy(centre);
+      o.position.set(0, 0, 0);
+      const parent = o.parent;
+      parent.remove(o);
+      pivot.add(o);
+      parent.add(pivot);
+      g.userData.wheels.push({ pivot, spin: o, front: true, radius });
+    } else {
+      g.userData.wheels.push({ pivot: null, spin: o, front: false, radius });
+    }
+  });
   g.traverse(oo => { oo.userData.keepAlive = true; });
   return g;
 }
@@ -2094,13 +2160,49 @@ export function buildCar(colorHex, opts) {
       }
     }
   }
-  // Wheels: four alloy wheels (tyre, rim, spokes, hub) at the corners,
-  // slightly tucked in.
-  const wheelZ = L * 0.32, wheelX = W / 2 - 0.08;
+  // Wheels: four alloy wheels (tyre, rim, spokes, hub) at the
+  // corners, each in a steering pivot (front pair) around a spin
+  // group on the axle, so rollCarWheels can roll and steer them.
+  // Alignment: the tyre outer face sits flush with the body side
+  // (the extruded body is W * 0.96 wide plus a 0.05 bevel), the
+  // centre is exactly one radius up so the tyre rests on the road
+  // with no sink or float, and a dark arch opening with a trim lip
+  // frames each wheel so it sits in an arch, not against a flat
+  // body side. The user reported 2026-12-13 that the wheels did
+  // not rotate and the alignment was off.
+  const wheelWidth = (type === 'bus' || type === 'truck' || type === 'van' || type === 'suv') ? 0.26 : 0.22;
+  const wheelZ = L * 0.32;
+  const wheelX = W / 2 - wheelWidth / 2 + 0.01;
+  const bodySide = W * 0.48 + 0.05;
+  const archMat = carMat(0x0c0e10, 0.95, 0);
+  g.userData.wheels = [];
   for (const [wx, wz] of [[-wheelX, wheelZ], [wheelX, wheelZ], [-wheelX, -wheelZ], [wheelX, -wheelZ]]) {
-    const wheel = buildWheel(dims.wheelR, 0.22);
-    wheel.position.set(wx, dims.wheelR, wz);
-    g.add(wheel);
+    const side = wx > 0 ? 1 : -1;
+    const front = wz > 0;
+    // Dark arch opening just inside the body side, behind the
+    // tyre face, so a shadow gap reads around the wheel.
+    const arch = new THREE.Mesh(new THREE.CircleGeometry(dims.wheelR + 0.07, 24), archMat);
+    arch.name = 'carWheelArch';
+    arch.position.set(side * (bodySide - 0.015), dims.wheelR, wz);
+    arch.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
+    g.add(arch);
+    // Arch trim lip over the top half of the opening.
+    const lip = new THREE.Mesh(new THREE.TorusGeometry(dims.wheelR + 0.07, 0.032, 8, 24, Math.PI), trimMat);
+    lip.name = 'carWheelArchLip';
+    lip.position.set(side * (bodySide + 0.005), dims.wheelR, wz);
+    lip.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
+    g.add(lip);
+    const pivot = new THREE.Group();
+    pivot.name = 'carWheelPivot';
+    pivot.position.set(wx, dims.wheelR, wz);
+    const spin = new THREE.Group();
+    spin.name = 'carWheelSpin';
+    const wheel = buildWheel(dims.wheelR, wheelWidth);
+    wheel.name = 'carWheel';
+    spin.add(wheel);
+    pivot.add(spin);
+    g.add(pivot);
+    g.userData.wheels.push({ pivot, spin, front, radius: dims.wheelR });
   }
   // Headlights and grille at the front. The M4 keeps its sharp swept
   // headlights and BMW kidney grille. A rebuilt car gets one of the
@@ -2254,6 +2356,7 @@ export function buildCar(colorHex, opts) {
   // eyes instead of behind the head, where the leaning head would fill
   // the top of the frame. The seat is the same in every car type, so
   // the eye point is a fixed vector, not cabY-dependent.
+  g.userData.steerWheel = wheel;
   g.userData.steerPos = new THREE.Vector3(-0.38, steerY, steerZ);
   g.userData.headPos = new THREE.Vector3(-0.38, 1.1, 0.35);
   g.userData.eyePos = new THREE.Vector3(-0.38, 1.22, 0.53);
