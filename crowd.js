@@ -954,6 +954,18 @@ export function updateRiggedPerson(p, dt) {
     // rides on top of it. The mixer resets the torso each frame, so
     // this never accumulates.
     if (p.stoop && p.torsoBone) {
+      // The stoop rides on the clip pose, which the mixer rewrites
+      // every frame while an action has weight. If no action is
+      // writing the torso (a crossfade that ended at weight zero, a
+      // stopped idle), multiplying again each frame folds the
+      // person double within a second: a substation guard was seen
+      // bent over his desk with his head hanging down (user
+      // 2026-12-13). Capture the upright torso once, heal any fold
+      // back to it, and only then add the small stoop.
+      if (!p.torsoRest) p.torsoRest = p.torsoBone.quaternion.clone();
+      if (p.torsoBone.quaternion.angleTo(p.torsoRest) > 0.6) {
+        p.torsoBone.quaternion.copy(p.torsoRest);
+      }
       _stoopQ.setFromAxisAngle(_stoopX, p.stoop);
       p.torsoBone.quaternion.multiply(_stoopQ);
     }
