@@ -10,7 +10,7 @@ import { runHoldQTE, dismissQTE } from './qte.js';
 import { showActionBanner, hideActionBanner, flashScreen, dist2D, makeActionMarker, showBriefing, makePedestrian, updatePedestrian, attachObstacles, separateCrowd } from './action.js';
 import { makeRiggedPerson, onCrowdReady } from './crowd.js';
 import { grantPayout } from './economy.js';
-import { moveDelta, applyPlayerPresence, beginPlayerFrame, setPlayerPos, getPlayerPos, resolveMove, addBoxCollider, getAvatar, setAvatarPose, buildCar, beginClimbCamera, endClimbCamera, frameClimbCamera } from './player.js';
+import { moveDelta, applyPlayerPresence, beginPlayerFrame, setPlayerPos, getPlayerPos, resolveMove, addBoxCollider, getAvatar, setAvatarPose, buildCar, beginClimbCamera, endClimbCamera, frameClimbCamera, rollCarWheels } from './player.js';
 import { concreteTex, asphaltTex, brickTex, woodTex, metalTex, steelTex, glassTex, cabinGlassTex, fabricTex, carpetTex, plasterTex, roofTex, tileTex, paintTex } from './textures.js';
 // THE LAST SIGNAL - Act III: The Human Signal - 3D prototype
 // Chapters from the script (short original dialogue in its spirit; no long
@@ -364,8 +364,17 @@ function a3NyClockLabel(hour, minute) {
 // at dusk and night). The heads are collected when the escape lamps
 // are built.
 const a3LampHeads = [];
+const a3LampLights = [];
+const a3LampPools = [];
 function a3SetLampGlow(v) {
   for (const h of a3LampHeads) { try { h.material.emissiveIntensity = v; } catch (e) { /* ignore */ } }
+  // Real light, not only a glowing head: each street lamp casts a
+  // warm pool on the road and pavement below it. The user reported
+  // 2026-12-13 that Queensboro Plaza at night was too dark to read,
+  // lamps barely lighting the ground; the heads were emissive only
+  // and the night fill was far below Act II.
+  for (const l of a3LampLights) { try { l.intensity = v * 60; } catch (e) { /* ignore */ } }
+  for (const pool of a3LampPools) { try { pool.material.opacity = Math.min(0.42, v * 0.34); } catch (e) { /* ignore */ } }
 }
 // The interior default: the act's own dawn-mauve lighting (sun 1.1,
 // ambient 0.5, hemi 0.45, background 0x2a2028, fog 0.016), restored
@@ -398,13 +407,17 @@ function a3SetOutdoorMode(mode) {
   } else if (mode === 'dusk') {
     scene.background.set(0x2a1e33); scene.fog.color.set(0x2a1e33); scene.fog.density = 0.012;
     sun.intensity = 0.58; sun.color.set(0xff8a3c); sun.position.set(-14, 6, 8);
-    hemi.intensity = 0.36; hemi.color.set(0x8a6a9a); hemi.groundColor.set(0x3a2a22);
-    ambient.intensity = 0.36; a3SetLampGlow(0.9);
+    hemi.intensity = 0.44; hemi.color.set(0x8a6a9a); hemi.groundColor.set(0x3a2a22);
+    ambient.intensity = 0.42; a3SetLampGlow(0.9);
   } else {
-    scene.background.set(0x05070a); scene.fog.color.set(0x05070a); scene.fog.density = 0.012;
-    sun.intensity = 0.08; sun.color.set(0xfff2d8); sun.position.set(12, 20, 8);
-    hemi.intensity = 0.15; hemi.color.set(0x9db8d4); hemi.groundColor.set(0x2a2418);
-    ambient.intensity = 0.12; a3SetLampGlow(1.2);
+    // Night stays night (dark sky, lamps on), but the fill matches
+    // Act II night so the street, cars, bus and people read: the
+    // old 0.12 ambient / 0.15 hemi left Queensboro Plaza in
+    // silhouette at 4:50 AM (user 2026-12-13).
+    scene.background.set(0x0a1220); scene.fog.color.set(0x0a1220); scene.fog.density = 0.009;
+    sun.intensity = 0.35; sun.color.set(0x8fa8ff); sun.position.set(-10, 18, -6);
+    hemi.intensity = 0.4; hemi.color.set(0x9db8d4); hemi.groundColor.set(0x2a2418);
+    ambient.intensity = 0.36; a3SetLampGlow(1.2);
   }
 }
 function a3ApplyClock(force) {
@@ -1181,15 +1194,23 @@ function buildEscape() {
   for (const sx of [-1, 1]) box(gEscape, 2.2, 0.14, 34, 0x4a4d4f, sx * 8.6, 0.07, 0, null, { map: concreteTex(1, 12, '#5a5d60'), roughness: 1 }); // sidewalks
   // Street lamps along the road, on the sidewalks at the road edge.
   const poleMetal = metalTex(1, 2, '#2a2f33');
-  for (const [lx, lz] of [[8.6, -6], [-8.6, 0], [8.6, 6]]) {
+  for (const [lx, lz] of [[8.6, -12], [-8.6, -6], [8.6, 0], [-8.6, 0], [-8.6, 6], [8.6, 12]]) {
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 4.5, 8), stdMat({ map: poleMetal, metalness: 0.6, roughness: 0.5 }));
     pole.position.set(lx, 2.25, lz); gEscape.add(pole);
+    const headX = lx + (lx > 0 ? -0.3 : 0.3);
     const head = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.12, 0.25), new THREE.MeshStandardMaterial({ color: 0x333333, emissive: 0xffc978, emissiveIntensity: 0.9 }));
-    head.position.set(lx + (lx > 0 ? -0.3 : 0.3), 4.5, lz); gEscape.add(head);
+    head.position.set(headX, 4.5, lz); gEscape.add(head);
     a3LampHeads.push(head); // the clock dims the lamps by day, lights them at dusk and night
-    a3LampHeads.push(head); // the clock dims the lamps by day, lights them at dusk and night
-    a3LampHeads.push(head); // the clock dims the lamps by day, lights them at dusk and night
-    a3LampHeads.push(head); // the clock dims the lamps by day, lights them at dusk and night
+    // A real point light at the head and a warm pool on the ground,
+    // so the lamp lights the road, pavement, cars and people under
+    // it instead of only glowing (user 2026-12-13, night street).
+    const lampLight = new THREE.PointLight(0xffd9a0, 54, 17, 2);
+    lampLight.position.set(headX, 4.35, lz); gEscape.add(lampLight);
+    a3LampLights.push(lampLight);
+    const pool = new THREE.Mesh(new THREE.CircleGeometry(3.8, 24),
+      new THREE.MeshBasicMaterial({ color: 0xffd9a0, transparent: true, opacity: 0.3, blending: THREE.AdditiveBlending, depthWrite: false }));
+    pool.rotation.x = -Math.PI / 2; pool.position.set(headX, 0.09, lz); gEscape.add(pool);
+    a3LampPools.push(pool);
   }
   // Police transport bus: the offender rides in this. Navy body, white band,
   // POLICE lettering, barred windows, flashing roof bar, rear doors (the
@@ -2153,9 +2174,13 @@ function updateVanChase(dt, t) {
     vanChase.t += dt;
     const k = Math.min(1, vanChase.t / 1.5);
     const e = k * k * (3 - 2 * k); // smoothstep
+    const vanPrevX = militantVan.position.x, vanPrevZ = militantVan.position.z;
     militantVan.position.x = vanChase.fromX + (vanChase.toX - vanChase.fromX) * e;
     militantVan.position.z = vanChase.fromZ + (vanChase.toZ - vanChase.fromZ) * e;
     militantVan.rotation.y = vanChase.fromYaw + (vanChase.toYaw - vanChase.fromYaw) * e;
+    rollCarWheels(militantVan,
+      (militantVan.position.x - vanPrevX) * Math.sin(militantVan.rotation.y)
+      + (militantVan.position.z - vanPrevZ) * Math.cos(militantVan.rotation.y), 0);
     updateVanCollider();
     if (ramPuff) ramPuff.material.opacity = Math.max(0, 0.5 - k * 0.5);
     if (k >= 1) { vanChase.phase = 'drift'; vanChase.z = militantVan.position.z; vanChase.spawnT = 0; }
@@ -2176,6 +2201,7 @@ function updateVanChase(dt, t) {
   militantVan.position.x = -1.5 + weave * 0.8;
   const slip = 0.28 * Math.sin(vanChase.z * 0.25 + 0.8);
   militantVan.rotation.y = Math.PI + slip;
+  rollCarWheels(militantVan, 4.5 * dt, -slip * 1.5);
   updateVanCollider();
   vanChase.spawnT -= dt;
   if (vanChase.spawnT <= 0) {
