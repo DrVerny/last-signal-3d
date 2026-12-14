@@ -928,6 +928,12 @@ export function updatePedestrian(p, dt) {
       for (const s of [side, -side]) {
         const edge = s > 0 ? hi + 0.1 : lo - 0.1;
         const next = Math.max(-SEP_LATOFF_MAX, Math.min(SEP_LATOFF_MAX, edge - fixed));
+        // A capped offset that cannot reach the far edge must not
+        // be accepted: it lands beside the obstacle instead of
+        // clear of it, which put a sidewalk walker inside the
+        // substation yard beside the control room (user
+        // 2026-12-13). Stay put this frame and try again.
+        if (Math.abs(next - (edge - fixed)) > 0.01) continue;
         const tx = isX ? oldX : fixed + next;
         const tz = isX ? fixed + next : oldZ;
         if (!pointInObstacles(tx, tz, p.obstacles)) {
