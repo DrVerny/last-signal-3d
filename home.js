@@ -13,7 +13,7 @@ import { canvas, renderer, disposeScene, showFrameErrorBanner, healMorphsIfDirty
 import { getBalance, moneyFmt, grantPayout, spendMoney, getEquippedCarDef, getFuel, refillFuel, consumeFuelMiles } from './economy.js';
 import { makeCrowd, makePedestrian, updatePedestrian, showBriefing, separateCrowd } from './action.js';
 import { makeSeatedPerson, updateSeatedPerson, onCrowdReady, pickLook, makeRiggedPerson } from './crowd.js';
-import { moveDelta, applyPlayerPresence, beginPlayerFrame, setPlayerPos, getPlayerPos, buildCar, buildPlayerCar, hasKey, giveKey, getAvatar, setAvatarPose, detachAvatar, setThirdPerson, isThirdPerson, getCameraView, cycleCameraView, getDriveCameraView, cameraViewLabel, positionDriveCamera, resolveMove, addBoxCollider, clearPinchPointers } from './player.js';
+import { moveDelta, applyPlayerPresence, beginPlayerFrame, setPlayerPos, getPlayerPos, buildCar, buildPlayerCar, hasKey, giveKey, getAvatar, setAvatarPose, detachAvatar, setThirdPerson, isThirdPerson, getCameraView, cycleCameraView, getDriveCameraView, cameraViewLabel, positionDriveCamera, resolveMove, addBoxCollider, clearPinchPointers, rollCarWheels } from './player.js';
 import { readingTimeMs, speakLine } from './speak.js';
 import { sfxHorn, isSoundMuted, setAmbient } from './sound.js';
 
@@ -1408,6 +1408,7 @@ function updatePrologueDrive(dt, t) {
     plDriveCar.position.x = plDriveCarX;
     // Nose tips toward the steering direction, so the steer reads.
     plDriveCar.rotation.set(0, Math.PI - steer * 0.12, 0);
+    rollCarWheels(plDriveCar, plDriveSpeed * dt, steer);
     positionDriveCamera(homeCamera, plDriveCar, plDriveView, homeYaw, homePitch);
   } else if (homeCamera) {
     homeCamera.position.z -= plDriveSpeed * dt;
