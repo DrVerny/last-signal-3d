@@ -10,7 +10,7 @@ import { initZamaUI } from './zama.js';
 import { showActionBanner, hideActionBanner, showTrekGuide, hideTrekGuide, updateTrekGuide, flashScreen, dist2D, makeActionMarker, showBriefing, makePedestrian, updatePedestrian, makeCrowd, makePedestrianGroup, attachObstacles, separateCrowd } from './action.js';
 import { makeRiggedPerson, updateRiggedPerson, getCrowdModels, onCrowdReady, applyLook, atlasImageReady } from './crowd.js';
 import { grantPayout, openStore, getEquippedCarDef, getBalance, moneyFmt, spendMoney, getFuel, consumeFuelMiles } from './economy.js';
-import { moveDelta, applyPlayerPresence, beginPlayerFrame, setPlayerPos, getPlayerPos, buildCar, buildPlayerCar, hasKey, giveKey, getAvatar, setAvatarPose, detachAvatar, getZoom, setThirdPerson, isThirdPerson, getCameraView, cycleCameraView, getDriveCameraView, cameraViewLabel, beginClimbCamera, endClimbCamera, frameClimbCamera, positionDriveCamera, resolveMove, addBoxCollider, clearPinchPointers } from './player.js';
+import { moveDelta, applyPlayerPresence, beginPlayerFrame, setPlayerPos, getPlayerPos, buildCar, buildPlayerCar, hasKey, giveKey, getAvatar, setAvatarPose, detachAvatar, getZoom, setThirdPerson, isThirdPerson, getCameraView, cycleCameraView, getDriveCameraView, cameraViewLabel, beginClimbCamera, endClimbCamera, frameClimbCamera, positionDriveCamera, resolveMove, addBoxCollider, clearPinchPointers, rollCarWheels } from './player.js';
 import { buildAstoriaReal } from './astoria.js';
 // THE LAST SIGNAL - Act II: City of Wires - 3D prototype
 // Three missions from the script (short original dialogue in its spirit;
@@ -2046,7 +2046,7 @@ function buildRiggedGuardEntry(gname, gx, gz) {
     // badge, earpiece, boots), the same realistic build as the
     // player and the crowd. The look is kept for the static fallback
     // and the heal bookkeeping; the Ara figure is never recoloured.
-    const p = makeRiggedPerson({ x: gx, z: gz, heading: Math.PI, look, sex: 'm', kind: 'security' });
+    const p = makeRiggedPerson({ x: gx, z: gz, heading: Math.PI, look, sex: 'm', kind: 'security', age: '30s', body: { height: 1, width: 1 } });
     if (!p || !p.group) return null; // crowd models not loaded yet
     person = p; model = p.model || guardModelFor(p);
     if (model && model.sex === 'm') break;
@@ -4020,7 +4020,7 @@ function buildCityEnvironment() {
   // with bags, plus small groups standing and chatting by the shops.
   // They walk along the street (lane axis x) and wrap at the ends, so
   // the crowd keeps entering and leaving.
-  const nearCrowd = makeCrowd({ count: 12, lane: { axis: 'x', fixed: -6.3, min: -44, max: 44, outward: 1 } });
+  const nearCrowd = makeCrowd({ count: 12, lane: { axis: 'x', fixed: -6.3, min: -44, max: 44, outward: -1 } });
   const farCrowd = makeCrowd({ count: 20, lane: { axis: 'x', fixed: -25, min: -44, max: 44, outward: -1 } });
   for (const p of [...nearCrowd, ...farCrowd]) { mission2.add(p.group); cityPedestrians.push(p); }
   // Standing groups chatting by the shop fronts on the far sidewalk.
@@ -4098,6 +4098,14 @@ function buildCityEnvironment() {
   // benches, bins, newsstand, food cart and bus stop pole the lanes
   // pass. Handed to every city pedestrian, so nobody walks through a
   // lamp post or a parked car on the near curb.
+  // The near sidewalk lane (z -6.3) runs along the substation
+  // fence and straight through the control room footprint, so the
+  // building, transformers and SCADA desk are obstacles: walkers
+  // sidestep behind the building instead of through it and into
+  // the yard.
+  cityPedObstacles.push({ minX: -3.8, maxX: 3.8, minZ: -6.9, maxZ: -2.1 });
+  cityPedObstacles.push({ minX: -5.8, maxX: -2.2, minZ: -3.3, maxZ: -0.7 });
+  cityPedObstacles.push({ minX: 2.2, maxX: 5.8, minZ: -3.3, maxZ: -0.7 });
   attachObstacles(cityPedestrians, cityPedObstacles);
   // Resolve any spawn overlap at build time, before the first frame,
   // so two people never start on top of each other even for a frame.
@@ -6680,6 +6688,7 @@ function updateLotExitDrive(dt, t) {
     try {
       lotExitCar.position.set(lotExitX, 0, lotExitZ);
       lotExitCar.rotation.set(0, lotExitYaw, 0);
+      rollCarWheels(lotExitCar, 0, Math.sign(lotExitTurn.to - lotExitTurn.from) * -1);
       positionDriveCamera(camera, lotExitCar, lotExitView, state.yaw, state.pitch);
     } catch (e) { /* car and camera are best effort */ }
     if (k >= 1) {
@@ -6728,6 +6737,8 @@ function updateLotExitDrive(dt, t) {
     collectLotBoxes(lotExitParent, lotExitCar, gate0));
   lotExitX = resolved.x; lotExitZ = resolved.z; lotExitYaw = resolved.yaw;
   if (resolved.hit && lotExitX === prevX && lotExitZ === prevZ) lotExitSpeed = 0;
+  rollCarWheels(lotExitCar,
+    (lotExitX - prevX) * Math.sin(lotExitYaw) + (lotExitZ - prevZ) * Math.cos(lotExitYaw), steer);
   try {
     lotExitCar.position.set(lotExitX, 0, lotExitZ);
     lotExitCar.rotation.set(0, lotExitYaw, 0);
@@ -7046,6 +7057,8 @@ function updateLotEntryDrive(dt, t) {
     collectLotBoxes(lotEntryParent, lotEntryCar, null));
   lotEntryX = resolved.x; lotEntryZ = resolved.z; lotEntryYaw = resolved.yaw;
   if (resolved.hit && lotEntryX === prevX && lotEntryZ === prevZ) lotEntrySpeed = 0;
+  rollCarWheels(lotEntryCar,
+    (lotEntryX - prevX) * Math.sin(lotEntryYaw) + (lotEntryZ - prevZ) * Math.cos(lotEntryYaw), steer);
   try {
     lotEntryCar.position.set(lotEntryX, 0, lotEntryZ);
     lotEntryCar.rotation.set(0, lotEntryYaw, 0);
@@ -7571,6 +7584,7 @@ function updateTravelDrive(dt, t) {
     // degrees entering the lane and travelled rear-first while
     // the speed and gear said forward (user 2026-12-13).
     driveCar.rotation.set(0, Math.PI - steer * 0.12, 0);
+    rollCarWheels(driveCar, blocked ? 0 : driveSpeed * dt, steer);
     positionDriveCamera(camera, driveCar, driveView, state.yaw, state.pitch);
     clampDriveCameraToRoad(driveCar);
     if (driveCar.position.z < -42) finishJoinRoad();
@@ -7616,7 +7630,7 @@ function updateTravelDrive(dt, t) {
       if (!lateralClear && centreGap > 0 && edgeGap < 7) blocked = true;
       if (!lateralClear && Math.abs(centreGap) < (c.halfL || 2.2) + 2.2 + 1) blocked = true; // alongside without clear space: hold
     }
-    if (!blocked) c.group.position.z += c.speed * dt;
+    if (!blocked) { c.group.position.z += c.speed * dt; rollCarWheels(c.group, Math.abs(c.speed) * dt, 0); }
     // Wrap far from the player: a car reappearing at the road start
     // must never spawn on top of a player stopped there.
     if (c.group.position.z > 10 || c.group.position.z < -720) {
@@ -9821,9 +9835,14 @@ function animateFrame() {
   // looping so the street never empties. This is the movement the player
   // sees even when standing still, and it makes WASD travel read against
   // it. Pedestrians walk the sidewalks, and the traffic jam honks.
-  if (state.mission === 2 && !trekActive) {
+  // The living city runs whenever the yard is shown, not only in
+  // Mission 2: visiting the substation from the map during another
+  // mission left every pedestrian frozen in the bind pose, arms
+  // spread, in front of the control room (user 2026-12-13).
+  if (mission2.visible && !trekActive) {
     for (const c of cityCars) {
       c.group.position.x += c.speed * dt;
+      rollCarWheels(c.group, Math.abs(c.speed) * dt, 0);
       if (c.group.position.x > 46) c.group.position.x = -46;
       if (c.group.position.x < -46) c.group.position.x = 46;
     }
